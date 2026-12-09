@@ -10,6 +10,80 @@ import (
 	"rommeta/internal/catalogfstest"
 )
 
+func TestNativeMetadataReleaseKey(t *testing.T) {
+	for _, system := range []string{"catalog", "3do", "Arcade"} {
+		t.Run(system, func(t *testing.T) {
+			o, _, _ := fixture(t)
+			platform, name := "Nintendo - GameCube", "Example (Europe)"
+			if system == "Arcade" {
+				platform, name = "Arcade", "exact_2"
+			}
+			if system == "3do" {
+				platform = systems["3do"].Platform
+			}
+			card := familyCard(t, o.DataRoot, platform, "Example", name)
+			put(t, filepath.Join(card, "game.yaml"), []byte(fmt.Sprintf(`schema_version: 2
+title: Example
+default_edition: base
+editions:
+  base:
+    releases:
+      Other: {}
+  plus:
+    title: Example Plus
+    releases:
+      %s:
+        authority: {source: mame, entry_name: %s}
+        mame: {snapshot: test-snapshot}
+`, name, name)))
+			put(t, filepath.Join(card, "fingerprints.yaml"), []byte("schema_version: 2\nitems: []\n"))
+			catalogfstest.Pack(t, filepath.Dir(card))
+			catalog, err := NewLookupCatalog(o.DataRoot, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolver, err := catalog.Open(platform)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(label string, enabled bool) Record {
+				file := label + ".zip"
+				input := ObservedInput{ROM: file, Outer: FileDigest{Size: 1}, Catalog: &CatalogObservation{Kind: "name-stat-v1", Files: []CatalogFile{{Name: file, Size: 1, MtimeNS: 1}}}}
+				if system == "3do" {
+					file = label + ".chd"
+					put(t, filepath.Join(o.ROMRoot, file), syntheticCHD())
+					input, err = ObserveInput(o.ROMRoot, "3do", file)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				p, err := resolver.ResolveBindings([]ObservedInput{input}, enabled)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p.Records[0]
+			}
+			if got := check(name, false); got.Status == "matched" {
+				t.Fatal("binding must be explicit")
+			}
+			got := check(name, true)
+			if got.Status != "matched" || got.Edition != "plus" || got.MetadataRelease != name || got.Payload != nil || got.SHA1 != "" {
+				t.Fatalf("%+v", got)
+			}
+			if system == "3do" {
+				if got.Release != "" || got.MatchedBy != "game-name" {
+					t.Fatalf("%+v", got)
+				}
+			} else if got.Release != name || got.MatchedBy != "catalog-name" || system == "Arcade" && got.ArcadeSnapshot != "test-snapshot" {
+				t.Fatalf("%+v", got)
+			}
+			if got := check("Example Plus", true); got.Status == "matched" {
+				t.Fatal("display title accepted", got)
+			}
+		})
+	}
+}
+
 func TestCatalogObservationFolderMembershipAndStatDrift(t *testing.T) {
 	root := t.TempDir()
 	folder := filepath.Join(root, "Game (USA)", "content")

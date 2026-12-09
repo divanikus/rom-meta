@@ -94,6 +94,23 @@ class CoverUpdateTest(unittest.TestCase):
         return imp.build_plan(self.runtime, self.api, 49, "roms/Test/retail",
                               projector=projection, update_mode=True, cover_baseline=self.baseline)
 
+    def test_reviewed_name_can_change_without_replacing_current_artwork(self):
+        card = self.api.value["cards"][self.fixture.card_id]
+        card["game"]["data"] = {"schema_version": 2, "title": "Original",
+            "editions": {"plus": {"title": "Extended", "releases": {"EU": {}}}}}
+        for item, row in zip(self.api.value["inputs"], self.runtime.rows.values()):
+            item["record"].update(edition="plus", release="EU", metadata_release="EU",
+                                  matched_by="hash", fields={"title": {"value": "Extended"}})
+            before = row["columns"]
+            before["name"] = "Original" if before["id"] == 1 else "My title"
+            self.baseline[str(before["id"])].update(imported_name="Original", source_sha256=self.asset["sha256"])
+        plan = self.plan()
+        self.assertEqual(plan["entries"][0]["patch"], {"name": "Extended"})
+        self.assertEqual(plan["entries"][1]["patch"], {})
+        self.assertFalse(any(row["files"] for row in plan["entries"]))
+        self.runtime.rows[1]["columns"]["name"] = "Extended"
+        self.assertFalse(any(row["patch"] for row in self.plan()["entries"]))
+
     def test_cover_only_update_preserves_other_media_and_repeat_reads_none(self):
         actual = imp.hash_file
         reads = []

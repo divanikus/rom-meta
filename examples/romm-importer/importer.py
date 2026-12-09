@@ -27,7 +27,7 @@ class InvalidImageError(ValueError):
 
 
 VERSION = "5.4.1"
-SUPPORTED_VERSIONS = (VERSION, "5.5.1")
+SUPPORTED_VERSIONS = (VERSION, "5.5.1", "5.5.2")
 MAX_ASSET = 512 << 20
 FIELDS = {"name", "summary", "manual_metadata", "igdb_id", "ss_id", "launchbox_id", "hasheous_id", "tgdb_id", "igdb_metadata", "ss_metadata", "launchbox_metadata", "hasheous_metadata"}
 ROLES = {
@@ -488,6 +488,9 @@ def selected_native_paths(game, record, root, names):
                     donors.update(dict.fromkeys(names.get(("release", ed, key), []), key))
     elif not record.get("metadata_release") or record["metadata_release"] == basis:
         add_set(owner, disc_names)
+        if basis and basis in releases:
+            for key in releases:
+                donors.update(dict.fromkeys(names.get(("release", edition, key), []), key))
 
     if variant:
         selections = ("base", "override") if basis else ("game",)
@@ -511,7 +514,7 @@ def selected_native_paths(game, record, root, names):
         if folder in disc_names:
             if (not source or source == basis) and media.get("selection", "") in selections:
                 paths.add(path)
-        elif media.get("selection") == "game" and source and donors.get(folder) == source:
+        elif (variant or role == "cover") and media.get("selection") == "game" and source and donors.get(folder) == source:
             paths.add(path)
     return paths
 
@@ -570,7 +573,9 @@ def cover_review_entries(review, platform_id):
     result = {}
     for entry in review["entries"]:
         before = entry.get("before", {})
-        if set(entry) != {"id", "source_sha256", "before", "resources", "reason", "evidence"} or not isinstance(entry.get("id"), int) or entry["id"] < 1 or entry["id"] in result or not re.fullmatch(r"[a-f0-9]{64}", entry.get("source_sha256", "")) or not entry.get("reason") or not isinstance(entry.get("evidence"), list) or not entry["evidence"] or not all(isinstance(e, str) and e.strip() for e in entry["evidence"]):
+        if "imported_name" in entry and (not isinstance(entry["imported_name"], str) or not entry["imported_name"].strip()):
+            raise ValueError("invalid reviewed imported title")
+        if set(entry) - {"imported_name"} != {"id", "source_sha256", "before", "resources", "reason", "evidence"} or not isinstance(entry.get("id"), int) or entry["id"] < 1 or entry["id"] in result or not re.fullmatch(r"[a-f0-9]{64}", entry.get("source_sha256", "")) or not entry.get("reason") or not isinstance(entry.get("evidence"), list) or not entry["evidence"] or not all(isinstance(e, str) and e.strip() for e in entry["evidence"]):
             raise ValueError("invalid/duplicate cover review entry")
         if set(before) != {"path_cover_l", "path_cover_s", "url_cover"} or before["url_cover"] not in (None, ""):
             raise ValueError("reviewed custom cover requires exact paths and no remote owner URL")
@@ -757,6 +762,21 @@ def exclude_ambiguous_identities(projection, excluded_hasheous_ids, ownership, g
     return projection
 
 
+def reviewed_edition_title(before, game, record, review):
+    """Correct an earlier shared title only against explicit prior import evidence."""
+    old = (review or {}).get("imported_name")
+    if not old or old != before.get("name") or "name" in (before.get("locked_fields") or []):
+        return None
+    if game.get("schema_version") != 2 or record.get("matched_by") != "hash" or record.get("variant"):
+        return None
+    edition = game.get("editions", {}).get(record.get("edition"), {})
+    title = edition.get("title")
+    if (old == game.get("title") and title and title != old and record.get("release") in edition.get("releases", {})
+            and title == (record.get("fields", {}).get("title") or {}).get("value")):
+        return title
+    return None
+
+
 def plan_entry(runtime, selection, item, snapshot, projection, repair_igdb_references=False, cover_review=None, invalid_images=None):
     exclusions = getattr(runtime, "hasheous_exclusions", {})
     ownership = getattr(runtime, "provider_ownership", {})
@@ -822,6 +842,12 @@ def plan_entry(runtime, selection, item, snapshot, projection, repair_igdb_refer
     if cover and not usable(cover):
         cover = None
     cover_refresh = cover_refresh_intent(runtime, snapshot, cover, cover_review)
+    if cover and cover_review and "imported_name" in cover_review:
+        # A reviewed prior import takes precedence over filename heuristics.
+        patch.pop("name", None)
+        title = reviewed_edition_title(before, card["game"]["data"], record, cover_review)
+        if title:
+            patch["name"] = title
     if cover_refresh:
         large, small = cover_refresh["paths"]
         patch.update({"path_cover_l": large, "path_cover_s": small})
@@ -937,8 +963,8 @@ def resolve_target(runtime, selection, name):
 IDENTITY_FIELDS = {"igdb": "igdb_id", "screenscraper": "ss_id", "launchbox": "launchbox_id", "hasheous": "hasheous_id"}
 
 
-# RomM 5.4.1 selects the first present identity in this order. The 5.5.1
-# gallery uses connected components across all nine provider namespaces.
+# RomM 5.4.1 selects the first present identity in this order. The 5.5.1 and 5.5.2
+# galleries use connected components across all nine provider namespaces.
 GALLERY_FIELDS = ("igdb_id", "ss_id", "moby_id", "ra_id", "hasheous_id", "launchbox_id", "tgdb_id", "flashpoint_id", "steam_id")
 
 
@@ -1089,7 +1115,7 @@ def update_reviews(runtime, selection, rows, baseline):
     for item, snapshot in rows:
         before = snapshot["columns"]; old = baseline.get(str(before["id"]))
         asset = selected_cover(selection, item)
-        if not old or not asset or old["source_sha256"] == asset["sha256"]:
+        if not old or not asset or (old["source_sha256"] == asset["sha256"] and "imported_name" not in old):
             continue
         if any(before.get(k) != v for k, v in old["before"].items()) or before.get("url_cover") or set(before.get("locked_fields") or []).intersection({"path_cover_l", "path_cover_s"}):
             continue
@@ -1102,6 +1128,8 @@ def update_reviews(runtime, selection, rows, baseline):
         reviews.append({"id": before["id"], "source_sha256": old["source_sha256"], "before": old["before"],
                         "resources": states, "reason": "Explicit unlocked cover update after profile change",
                         "evidence": ["generated baseline: " + baseline["_digest"]]})
+        if "imported_name" in old:
+            reviews[-1]["imported_name"] = old["imported_name"]
     return {"schema_version": 1, "platform_id": selection.get("_platform_id"), "entries": reviews} if reviews else None
 
 
@@ -1164,7 +1192,7 @@ def build_plan(runtime, api, platform_id=None, prefix=None, expected_ids=None, p
     risks = edition_grouping_risks(entries)
     if risks:
         result["edition_grouping_risks"] = risks
-        progress(f"WARNING | Native gallery may combine editions in {len(risks)} groups across the two modeled versions")
+        progress(f"WARNING | Native gallery may combine editions in {len(risks)} groups across the modeled versions")
     if update_mode:
         result.update(update_mode="metadata-covers", resource_scope=copy.deepcopy(runtime.resource_scope), quality=quality)
     return result

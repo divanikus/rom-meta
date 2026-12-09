@@ -7,7 +7,51 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"rommeta/internal/exporter"
 )
+
+func TestNativeMetadataOnlyProjection(t *testing.T) {
+	game := []byte(`schema_version: 2
+title: Example
+editions:
+  base:
+    releases:
+      Example (Europe): {}
+  updated:
+    title: Example Plus
+    releases:
+      Example Plus (USA): {}
+      set-a:
+        authority: {source: mame, entry_name: set_a}
+        mame: {snapshot: sample}
+sources:
+  igdb:
+    matches:
+      - {targets: [{edition: updated, release: Example Plus (USA)}], igdb_id: 23}
+`)
+	r := exporter.Record{Game: "platforms/Example/Example", Edition: "updated", Release: "Example Plus (USA)", MetadataRelease: "Example Plus (USA)", Status: "matched", MatchedBy: "catalog-name", Size: 1}
+	for _, tc := range []struct {
+		name, key, snapshot string
+		ok                  bool
+	}{
+		{"Example Plus (USA).zip", "Example Plus (USA)", "", true},
+		{"Example (Europe).zip", "Example Plus (USA)", "", false},
+		{"set_a.zip", "set-a", "sample", true},
+		{"set-a.zip", "set-a", "sample", false},
+		{"set_a.zip", "set-a", "other", false},
+	} {
+		r.ROM, r.Release, r.MetadataRelease, r.ArcadeSnapshot = tc.name, tc.key, tc.key, tc.snapshot
+		r.Catalog = &exporter.CatalogObservation{Kind: "name-stat-v1", Files: []exporter.CatalogFile{{Name: tc.name, Size: 1, MtimeNS: 1}}}
+		ev, _, err := ProjectSnapshot(r, game, nil, VerificationProof{}, nil)
+		if (err == nil) != tc.ok {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if err == nil && (!emptyProof(ev.Verification) || tc.snapshot == "" && ev.Slots["igdb"].ID != 23) {
+			t.Fatal(ev)
+		}
+	}
+}
 
 func TestNativeEditionAPISnapshot(t *testing.T) {
 	for _, variant := range []bool{false, true} {

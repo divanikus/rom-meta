@@ -3,7 +3,7 @@
 **Highly experimental:** RomM export has known issues. Results may be incomplete
 or incorrect.
 
-Use an importer image matching the server exactly (5.4.1 or 5.5.1).
+Use an importer image matching the server exactly (5.4.1, 5.5.1 or 5.5.2).
 Regenerate plans after a version change. An administrator configures
 native DB, library, Resources and catalog API access once; see
 [setup](romm-server-importer.md).
@@ -157,6 +157,15 @@ A cover changes only if source choice differs and the current unlocked pair
 matches the baseline. Old bytes remain; other artwork/video/manuals are not
 reread/imported. No JSON authoring is needed. Repeat `refresh` with the same
 baseline and new output name to confirm zero changes/media bytes.
+
+For a previously imported shared title, the optional `imported_name` in a
+reviewed `covers["<ROM ID>"]` baseline entry records the exact prior name.
+Add it only with evidence from the earlier import. Keep the original file
+and review a copy. The importer never infers this permission from an
+existing name or cover path. With an unchanged cover baseline, a hash match
+and an unlocked, unchanged shared name, the explicit edition title and the
+selected title must agree. The name can then change even if the artwork
+stays the same. Variants and name-only matches do not qualify.
 
 `--reuse-plan previous-update.json` (also prior generated import/check/baseline)
 reuses unchanged ID/name/size observations for a draft; new games are read normally.

@@ -215,7 +215,7 @@ See [ES-DE details](docs/offline-export.md), [LaunchBox versions/discs](docs/lau
 and [input formats](docs/export-scenarios.md).
 
 **RomM:** the [server importer example](examples/romm-importer/README.md) fills
-already-scanned games through native RomM 5.4.1 handlers and Resources. It requires
+already-scanned games through native RomM 5.4.1, 5.5.1 or 5.5.2 handlers and Resources. It requires
 administrator setup and remains a separate, version-specific server-side
 integration. **RomM export is highly experimental and has known issues.**
 Results may be incomplete or incorrect.

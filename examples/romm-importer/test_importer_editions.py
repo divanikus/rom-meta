@@ -154,6 +154,29 @@ class EditionImporterTest(unittest.TestCase):
         record["metadata_release"] = "USA"
         self.assertIsNone(imp.selected_cover(self.fixture.api.value, {"record": record}))
 
+    def test_specific_sibling_cover_requires_unique_owner_and_exact_source(self):
+        record = self.records[1]
+        fields = dict(selection="game", from_release="Gold")
+        self.assertEqual(self.chosen(record, ["Gold", "Old", "Conflict", "base"], **fields),
+                         ["Gold/box-front.png", "Old/box-front.png"])
+        self.assertEqual(self.chosen(self.records[0], ["Gold"], **fields), [])
+        self.assertEqual(self.chosen(record, ["Gold"], selection="game", from_release="USA"), [])
+        self.assertEqual(self.chosen(record, ["Gold"], selection="override", from_release="Gold"), [])
+
+    def test_edition_title_requires_review_and_unchanged_unlocked_previous_name(self):
+        self.game["title"] = "Example"
+        self.game["editions"]["ultimate"]["title"] = "Example Plus"
+        row = dict(name="Example")
+        review = dict(imported_name="Example")
+        record = dict(self.records[1], matched_by="hash", fields={"title": {"value": "Example Plus"}})
+        self.assertEqual(imp.reviewed_edition_title(row, self.game, record, review), "Example Plus")
+        for before, source, prior in [(dict(row, locked_fields=["name"]), record, review),
+                                      (dict(name="Personal"), record, review), (row, record, {}),
+                                      (row, dict(record, variant="English"), review),
+                                      (row, dict(record, matched_by="catalog-name"), review),
+                                      (row, dict(record, fields={}), review)]:
+            self.assertIsNone(imp.reviewed_edition_title(before, self.game, source, prior))
+
     def test_identity_completion_is_edition_local_and_reports_gallery_bridges(self):
         def row(i, edition, ids):
             slots = {name: {"id": value} for name, value in ids.items()}
@@ -168,7 +191,7 @@ class EditionImporterTest(unittest.TestCase):
         before = copy.deepcopy(entries)
         risks = imp.edition_grouping_risks(entries)
         self.assertEqual(entries, before)
-        self.assertEqual([r["runtime"] for r in risks], ["5.4.1", "5.5.1"])
+        self.assertEqual([r["runtime"] for r in risks], ["5.4.1", "5.5.1", "5.5.2"])
         self.assertEqual([o["ids"] for o in risks[0]["owners"]], [[2], [3]])
         self.assertEqual([o["ids"] for o in risks[1]["owners"]], [[1, 2], [4], [3]])
         imp.reconcile_identities(entries)
@@ -176,7 +199,7 @@ class EditionImporterTest(unittest.TestCase):
         self.assertNotIn("igdb_id", entries[2]["patch"])
         self.assertNotIn("launchbox_id", entries[1]["patch"])
         self.assertNotIn("ss_id", entries[3]["patch"])
-        self.assertEqual([r["runtime"] for r in imp.edition_grouping_risks(entries)], ["5.5.1"])
+        self.assertEqual([r["runtime"] for r in imp.edition_grouping_risks(entries)], ["5.5.1", "5.5.2"])
 
 
 if __name__ == "__main__":

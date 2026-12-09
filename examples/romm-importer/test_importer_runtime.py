@@ -31,9 +31,11 @@ class NativeVersionTests(unittest.TestCase):
         with patch.object(imp, 'build_opener', return_value=self.response({'SYSTEM': {'VERSION': '5.4.1'}})):
             with self.assertRaisesRegex(ValueError, 'server.*5.4.1.*requires 5.5.1'):
                 imp.check_native_version('http://romm.test', expected='5.5.1')
+        with patch.object(imp, 'build_opener', return_value=self.response({'SYSTEM': {'VERSION': '5.5.2'}})):
+            self.assertEqual(imp.check_native_version('http://romm.test', expected='5.5.2'), '5.5.2')
         with patch.object(imp, 'build_opener') as opener:
             with self.assertRaisesRegex(ValueError, 'Unsupported RomM importer image'):
-                imp.check_native_version('http://romm.test', expected='5.5.2')
+                imp.check_native_version('http://romm.test', expected='5.5.3')
             opener.assert_not_called()
 
     def test_server_mismatch_stops_before_native_database_imports(self):

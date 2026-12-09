@@ -122,9 +122,6 @@ func (resolver *LookupResolver) bindCatalog(input ObservedInput, allowGame bool)
 	if holdAddon(resolver.index, &record) {
 		return record, nil
 	}
-	if resolver.index != nil && resolver.index.native != nil && !input.Catalog.Directory && nativeSuggestions(resolver.Catalog.Root, resolver.index, &record) {
-		return record, nil
-	}
 	translated := translationInput(&record)
 	name := filepath.Base(input.ROM)
 	if !input.Catalog.Directory {
@@ -140,7 +137,7 @@ func (resolver *LookupResolver) bindCatalog(input ObservedInput, allowGame bool)
 		}
 	}
 	// Match complete authority/release names including qualifiers. A name is not a hash.
-	candidates := resolver.index.nameCandidates(name)
+	candidates := resolver.index.metadataCandidates(name, resolver.Platform.Platform == "Arcade")
 	unique := map[string]fingerprint{}
 	for _, candidate := range candidates {
 		// MAME short names are identifiers. Generic payload aliases and punctuation
@@ -152,7 +149,7 @@ func (resolver *LookupResolver) bindCatalog(input ObservedInput, allowGame bool)
 			if err := loadGameDocument(resolver.Catalog.Root, candidate.game); err != nil {
 				return record, err
 			}
-			release := catalogyaml.Value(catalogyaml.Value(candidate.game.root, "releases"), candidate.release)
+			release := releaseNode(candidate)
 			authority, mame := catalogyaml.Value(release, "authority"), catalogyaml.Value(release, "mame")
 			if field(authority, "source") != "mame" || field(authority, "entry_name") != name || field(mame, "snapshot") == "" {
 				continue
@@ -168,7 +165,7 @@ func (resolver *LookupResolver) bindCatalog(input ObservedInput, allowGame bool)
 			record.Warnings = []string{"Filename/directory and stat evidence only; no dump, DAT, MAME set-version or integrity verification"}
 			err := attachFingerprintRecord(resolver.Catalog.Root, candidate, &record, resolver.Catalog.Profile, resolver.Platform.System)
 			if err == nil && resolver.Platform.Platform == "Arcade" {
-				release := catalogyaml.Value(catalogyaml.Value(candidate.game.root, "releases"), candidate.release)
+				release := releaseNode(candidate)
 				record.ArcadeSnapshot = field(catalogyaml.Value(release, "mame"), "snapshot")
 			}
 			return record, err
@@ -176,6 +173,9 @@ func (resolver *LookupResolver) bindCatalog(input ObservedInput, allowGame bool)
 	}
 	if len(unique) > 1 {
 		record.Status, record.Reason = "ambiguous", "complete name identifies multiple catalog releases"
+		return record, nil
+	}
+	if resolver.index != nil && resolver.index.native != nil && !input.Catalog.Directory && nativeSuggestions(resolver.Catalog.Root, resolver.index, &record) {
 		return record, nil
 	}
 	if translated {

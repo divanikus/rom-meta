@@ -278,6 +278,31 @@ func nativeSuggestions(root string, index *catalogIndex, r *Record) bool {
 	return true
 }
 
+// Only an explicit metadata observation may use a complete native release
+// key. File hints, title aliases, variants and disc sets remain separate.
+func (index *catalogIndex) metadataCandidates(name string, arcade bool) []fingerprint {
+	candidates := slices.Clone(index.nameCandidates(name))
+	if index.native == nil {
+		return candidates
+	}
+	for _, m := range index.native.names[completeNameKey(name)] {
+		fp := m.fp
+		if fp.variant != "" || !arcade && !strings.EqualFold(name, fp.release) {
+			continue
+		}
+		candidates = append(candidates, fp)
+	}
+	return candidates
+}
+
+func releaseNode(fp fingerprint) *yaml.Node {
+	root := fp.game.root
+	if fp.game.native {
+		root = catalogyaml.Value(catalogyaml.Value(root, "editions"), fp.edition)
+	}
+	return catalogyaml.Value(catalogyaml.Value(root, "releases"), fp.release)
+}
+
 func nativeGame(g *game, edition, release, variant string) (*game, error) {
 	c, err := manualNative(g)
 	if err != nil {

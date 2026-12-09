@@ -1,6 +1,8 @@
 package romm
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,54 @@ import (
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/exporter"
 )
+
+// Name/stat observations can select metadata, never a payload verification.
+// Recheck the qualified key (or exact MAME authority) against the source card.
+func nativeMetadataBinding(r exporter.Record, key string, release *cm.Release, fps []cm.Fingerprint) bool {
+	if r.Payload != nil || r.SHA1 != "" || (r.Catalog == nil) == (r.Disc == nil) {
+		return false
+	}
+	if release.DiscSet != nil {
+		return r.MatchedBy == "game-name" && r.Release == ""
+	}
+	name := filepath.Base(r.ROM)
+	if r.Catalog == nil || !r.Catalog.Directory {
+		name = strings.TrimSuffix(name, filepath.Ext(name))
+	}
+	if r.Catalog != nil {
+		if r.MatchedBy != "catalog-name" || r.Release != key {
+			return false
+		}
+		if release.MAME != nil || r.ArcadeSnapshot != "" || release.Authority["source"].Value == "mame" {
+			return release.MAME != nil && r.ArcadeSnapshot != "" && release.Authority["source"].Value == "mame" &&
+				release.Authority["entry_name"].Value == name && release.MAME.Extra["snapshot"].Value == r.ArcadeSnapshot
+		}
+		return strings.EqualFold(name, key)
+	}
+	if r.MatchedBy != "game-name" || r.Release != "" || r.Disc.Directory || len(r.Disc.Files) != 1 {
+		return false
+	}
+	if strings.EqualFold(name, key) {
+		return true
+	}
+	// A renamed PSP image may instead have a matching declared UMD raw stream.
+	header, err := hex.DecodeString(r.Disc.Files[0].Header)
+	if err != nil || len(header) != 124 || binary.BigEndian.Uint32(header[60:64]) != 2048 || release.Authority["source"].Value != "redump" {
+		return false
+	}
+	for _, f := range fps {
+		if f.Edition != r.Edition || f.Release != key || f.Variant != "" || f.Disc != "" || f.FilenameHint() {
+			continue
+		}
+		file := f.Extra["file"]
+		if catalogyaml.Scalar(catalogyaml.Value(&file, "kind")) == "" &&
+			int64(binary.BigEndian.Uint64(header[32:40])) == catalogyaml.Int64(catalogyaml.Value(&file, "size")) &&
+			strings.EqualFold(hex.EncodeToString(header[64:84]), catalogyaml.Scalar(catalogyaml.Value(&file, "sha1"))) {
+			return true
+		}
+	}
+	return false
+}
 
 // Keep the shared provider adapter unaware of the storage schema. Only a
 // qualified owner may supply verification facts. The original SHA-bound snapshot
@@ -49,7 +99,7 @@ func projectOwner(r exporter.Record, game, fps []byte, p VerificationProof) ([]b
 		if ed == nil || ed.Releases[key] == nil || r.Release != "" && r.MetadataRelease != "" && r.Release != r.MetadataRelease {
 			return nil, nil, fmt.Errorf("missing qualified release")
 		}
-		if r.MatchedBy != "hash" && (r.MatchedBy != "game-name" || ed.Releases[key].DiscSet == nil || r.Release != "" || r.Catalog == nil && r.Disc == nil) {
+		if r.MatchedBy != "hash" && !nativeMetadataBinding(r, key, ed.Releases[key], c.Fingerprints.Items) {
 			return nil, nil, fmt.Errorf("unverified native binding")
 		}
 	} else if r.MatchedBy != "hash" && r.MatchedBy != "variant-chd-header" {

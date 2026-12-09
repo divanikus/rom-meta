@@ -241,9 +241,6 @@ func (resolver *LookupResolver) bindDisc(input ObservedInput, allowGame bool) (R
 	if matched {
 		return record, nil
 	}
-	if resolver.index != nil && resolver.index.native != nil && !input.Disc.Directory && nativeSuggestions(resolver.Catalog.Root, resolver.index, &record) {
-		return record, nil
-	}
 	if translationInput(&record) {
 		record.Reason = "translated CHD identity is deferred"
 		return record, nil
@@ -255,6 +252,19 @@ func (resolver *LookupResolver) bindDisc(input ObservedInput, allowGame bool) (R
 		}
 	}
 
+	if !input.Disc.Directory && resolver.index.native != nil {
+		name := catalogMemberName(filepath.Base(input.ROM))
+		if len(resolver.index.native.names[completeNameKey(name)]) > 0 {
+			if err := resolver.bindDiscName(&record, false); err != nil {
+				return record, err
+			}
+			if record.Status == "matched" || record.Status == "ambiguous" {
+				return record, nil
+			}
+			nativeSuggestions(resolver.Catalog.Root, resolver.index, &record)
+			return record, nil
+		}
+	}
 	if input.Disc.Directory {
 		names := make([]string, 0, len(input.Disc.Files))
 		for _, file := range input.Disc.Files {
@@ -335,7 +345,7 @@ func (resolver *LookupResolver) bindUMDHeader(record *Record) (bool, error) {
 		if err := loadGameDocument(resolver.Catalog.Root, fp.game); err != nil {
 			return false, err
 		}
-		release := catalogyaml.Value(catalogyaml.Value(fp.game.root, "releases"), fp.release)
+		release := releaseNode(fp)
 		if field(catalogyaml.Value(release, "authority"), "source") == "redump" {
 			matches[fp.targetKey()] = fp
 		}
@@ -349,7 +359,7 @@ func (resolver *LookupResolver) bindUMDHeader(record *Record) (bool, error) {
 	}
 	for _, fp := range matches {
 		record.Status, record.MatchedBy, record.Reason = "matched", "game-name", "declared UMD CHD raw SHA1/size selects one Redump metadata basis; payload remains unverified"
-		if err := attachRecord(resolver.Catalog.Root, fp.game, fp.release, record, resolver.Catalog.Profile, resolver.Platform.System); err != nil {
+		if err := attachFingerprintRecord(resolver.Catalog.Root, fp, record, resolver.Catalog.Profile, resolver.Platform.System); err != nil {
 			return true, err
 		}
 		record.Release = ""
@@ -362,7 +372,11 @@ func (resolver *LookupResolver) bindUMDHeader(record *Record) (bool, error) {
 // a metadata basis, never a verified raw-disc release from a CHD container.
 func (resolver *LookupResolver) bindDiscName(record *Record, allowGameAliases bool) error {
 	exact := map[string]fingerprint{}
-	for _, fp := range resolver.index.nameCandidates(record.ROM) {
+	candidates := resolver.index.nameCandidates(record.ROM)
+	if record.Disc != nil && !record.Disc.Directory {
+		candidates = resolver.index.metadataCandidates(catalogMemberName(filepath.Base(record.ROM)), false)
+	}
+	for _, fp := range candidates {
 		if fp.variant == "" {
 			exact[fp.targetKey()] = fp
 		}
@@ -373,7 +387,7 @@ func (resolver *LookupResolver) bindDiscName(record *Record, allowGameAliases bo
 	}
 	for _, fp := range exact {
 		record.Status, record.MatchedBy, record.Reason = "matched", "game-name", "complete CHD release name selects a metadata basis; dump remains unverified"
-		if err := attachRecord(resolver.Catalog.Root, fp.game, fp.release, record, resolver.Catalog.Profile, resolver.Platform.System); err != nil {
+		if err := attachFingerprintRecord(resolver.Catalog.Root, fp, record, resolver.Catalog.Profile, resolver.Platform.System); err != nil {
 			return err
 		}
 		record.Release = ""

@@ -380,6 +380,13 @@ Game aliases do not supply the edition or slot evidence required for packages.
 
 ## Catalog names for other formats
 
+For schema 2 cards, a complete release key identifies the edition and
+release together. In a single CHD observation it selects only the metadata
+basis. The MAME short name must match the release's authority entry exactly
+and have a snapshot. A title, a filename-only fingerprint or a variant name
+alone cannot authorize this binding. An unsuccessful payload hash comparison
+does not fall back to this path.
+
 With `game_binding: true`, a `catalog` observation accepts any regular file or
 folder whose complete name uniquely identifies a catalog release. No region,
 revision or square-bracket label is discarded. It contains `kind: name-stat-v1`,

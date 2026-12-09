@@ -4,7 +4,7 @@
 or incorrect.
 
 A separate one-shot Python consumer of the RomMeta HTTP API. It enriches games
-already scanned in **RomM 5.4.1 or 5.5.1** using native handlers/models, DB/Redis and Resources.
+already scanned in **RomM 5.4.1, 5.5.1 or 5.5.2** using native handlers/models, DB/Redis and Resources.
 It does not patch the installed application, scan ROMs, fetch providers or move ROM
 files. This is a version-specific administrator example, not a general RomM plugin
 or stock edit-API client. The Go CLI still supplies JSON input/projection helpers.
@@ -12,13 +12,15 @@ or stock edit-API client. The Go CLI still supplies JSON input/projection helper
 For schema 2 cards, use the matching API build. A local disc or a migrated
 display default can contribute an individually selected media path. The
 importer rechecks the owner and selection before admitting that file.
-Other files in the folder remain outside the additional selection. Display
+For a selected cover, a unique donor release in the same edition may
+supply that exact file when `selection` is `game` and `from_release`
+identifies the donor. Other files in its directory remain excluded. Display
 fallback does not associate an unbased variant with a release or provider ID.
 
 ## Files and requirements
 
 - `importer.py`: plan/apply/check, batches, receipts and explicit refresh.
-- `Dockerfile`: digest-pinned 5.4.1 by default, with a 5.5.1 build option below.
+- `Dockerfile`: digest-pinned 5.4.1 by default, with 5.5.1 and 5.5.2 build options below.
 - Compose/env examples: native mounts, network and user configuration.
 - `test_importer*.py`: fake-native tests without a live DB.
 
@@ -55,7 +57,7 @@ can change the live result. The prediction changes no IDs.
   ScreenScraper, MobyGames, RetroAchievements, Hasheous, LaunchBox,
   TheGamesDB, Flashpoint and Steam order, falling back to the ROM ID.
 - [RomM 5.5.1](https://github.com/rommapp/romm/blob/5.5.1/backend/utils/sibling_groups.py)
-  joins versions transitively through shared identities. Two editions with
+  and 5.5.2 join versions transitively through shared identities. Two editions with
   distinct IGDB IDs can still group through a shared ScreenScraper ID.
   The [database handler](https://github.com/rommapp/romm/blob/5.5.1/backend/handler/database/roms_handler.py)
   recomputes affected groups when identity fields change.
@@ -121,6 +123,12 @@ From the repository root, using the Go version in `go.mod`:
 ```shell
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/linux-amd64/rom-meta ./cmd/rom-meta
 docker build -f examples/romm-importer/Dockerfile -t rommeta-romm-importer:local .
+```
+
+For a 5.5.2 server, use the matching image.
+
+```shell
+docker build --build-arg ROMM_IMAGE=ghcr.io/rommapp/romm:5.5.2@sha256:2a25d29b01e74189b6d64565a9a71ca4c5bd578a2acf45abdc13477599da7076 -f examples/romm-importer/Dockerfile -t rommeta-romm-importer:local .
 ```
 
 For a 5.5.1 server, replace the Docker build command above with
