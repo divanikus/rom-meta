@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"rommeta/internal/scummvm"
@@ -41,7 +42,7 @@ func runScummVM(args []string) error {
 	if result.Apply {
 		mode = "Applied"
 	}
-	fmt.Printf("%s: ScummVM catalog\nVersion: %s\n", mode, result.Version)
+	fmt.Printf("%s: ScummVM catalog (schema %d)\nVersion: %s\n", mode, result.Schema, result.Version)
 	if result.Official != nil {
 		fmt.Printf("Official source: %s\nRevision: %s\nRelease: %s; excluded broken/untested/disabled entries: %s\n", result.Official.URL, result.Official.Revision, result.Official.Release, formatCount(result.Official.Excluded))
 	}
@@ -76,7 +77,7 @@ func parseScummVMImportOptions(args []string) (scummvm.ImportOptions, bool, erro
 		}
 		key, value, hasValue := strings.Cut(arg, "=")
 		switch key {
-		case "--data-root", "--scummvm", "--list-file", "--version", "--engine", "--release", "--revision":
+		case "--data-root", "--scummvm", "--list-file", "--version", "--engine", "--release", "--revision", "--schema":
 		default:
 			return options, false, fmt.Errorf("unknown scummvm import option: %s", arg)
 		}
@@ -93,6 +94,11 @@ func parseScummVMImportOptions(args []string) (scummvm.ImportOptions, bool, erro
 		switch key {
 		case "--data-root":
 			options.DataRoot = value
+		case "--schema":
+			if value != "1" && value != "2" {
+				return options, false, fmt.Errorf("--schema requires 1 or 2")
+			}
+			options.Schema, _ = strconv.Atoi(value)
 		case "--release":
 			options.Release = value
 		case "--revision":
@@ -118,9 +124,9 @@ func printScummVMUsage() {
 
 Usage:
   rom-meta scummvm rename-folders [--data-root <root>] [--details] [--apply]
-  rom-meta scummvm import [--data-root <root>] [--release <version>] [--revision <sha>] [--engine <ids>] [--offline] [--apply]
-  rom-meta scummvm import --scummvm <executable> [--data-root <root>] [--engine <ids>] [--apply]
-  rom-meta scummvm import --list-file <games.txt> --version <version> [--data-root <root>] [--engine <ids>] [--apply]
+  rom-meta scummvm import [--data-root <root>] [--release <version>] [--revision <sha>] [--engine <ids>] [--schema <1|2>] [--offline] [--apply]
+  rom-meta scummvm import --scummvm <executable> [--data-root <root>] [--engine <ids>] [--schema <1|2>] [--apply]
+  rom-meta scummvm import --list-file <games.txt> --version <version> [--data-root <root>] [--engine <ids>] [--schema <1|2>] [--apply]
 
 Options:
   --data-root <root> Catalog root. Default: current directory.
@@ -131,6 +137,7 @@ Options:
   --scummvm <path>   Explicit alternative: read an installed ScummVM executable.
   --list-file <file> Explicit alternative: saved scummvm --list-games output.
   --version <text>   Required with --list-file.
+  --schema <1|2>    Require this schema. Default: existing platform schema or v2.
   --apply            Write cards and snapshot. Default: read-only preview.
 
 Default import downloads structured data from scummvm/scummvm-web; no ScummVM

@@ -10,6 +10,7 @@ import (
 // DescriptionFallback allows reviewed reuse of another release's prose within
 // the same card. It cannot change identity, other fields, or existing prose.
 type DescriptionFallback struct {
+	Edition     string `yaml:"edition,omitempty" json:"edition,omitempty"`
 	Game        string `yaml:"game" json:"game"`
 	Release     string `yaml:"release" json:"release"`
 	FromRelease string `yaml:"from_release" json:"from_release"`
@@ -22,7 +23,7 @@ func validateDescriptionFallbacks(p Profile) error {
 			strings.TrimSpace(choice.Release) == "" || strings.TrimSpace(choice.FromRelease) == "" || choice.Release == choice.FromRelease {
 			return fmt.Errorf("description fallback needs a catalog game and two distinct exact releases")
 		}
-		key := choice.Game + "\x00" + choice.Release
+		key := choice.Edition + "\x00" + choice.Game + "\x00" + choice.Release
 		if seen[key] {
 			return fmt.Errorf("duplicate description fallback for %s / %s", choice.Game, choice.Release)
 		}
@@ -36,7 +37,7 @@ func applyDescriptionFallback(g *game, record *Record, profile Profile) error {
 		return nil
 	}
 	for _, choice := range profile.DescriptionFallbacks {
-		if choice.Game != record.Game || choice.Release != record.Release {
+		if choice.Edition != record.Edition || choice.Game != record.Game || choice.Release != record.Release {
 			continue
 		}
 		releases := catalogyaml.Value(g.root, "releases")

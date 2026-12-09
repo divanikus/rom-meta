@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 )
 
 type ArcadeOptions struct {
@@ -27,6 +28,7 @@ type ArcadeOptions struct {
 	ReportPath         string
 }
 type ArcadeBinding struct {
+	Edition  string `json:"edition,omitempty" yaml:"edition,omitempty"`
 	Family   string `json:"family,omitempty" yaml:"family,omitempty"`
 	Hardware string `json:"hardware,omitempty" yaml:"hardware,omitempty"`
 	Platform string `json:"platform" yaml:"platform"`
@@ -64,6 +66,7 @@ type ArcadeFamilyResult struct {
 	Releases int    `json:"releases"`
 }
 type ArcadeResult struct {
+	Schema         int                        `json:"schema,omitempty"`
 	Classification ArcadeClassificationSource `json:"classification"`
 	Families       []ArcadeFamilyResult       `json:"families"`
 	Version        string                     `json:"version"`
@@ -86,6 +89,9 @@ func ImportArcade(path string, options ArcadeOptions) (result ArcadeResult, err 
 	result.Bindings = map[string]ArcadeBinding{}
 	result.Titles = map[string]string{}
 	result.Fold = options.Fold
+	if options.ReviewPath != "" {
+		return result, fmt.Errorf("edition and disc review is not supported for MAME listxml")
+	}
 	if strings.TrimSpace(options.DataRoot) == "" {
 		return result, fmt.Errorf("--data-root is required")
 	}
@@ -152,6 +158,12 @@ func ImportArcade(path string, options ArcadeOptions) (result ArcadeResult, err 
 	if result.Version == "" {
 		return result, fmt.Errorf("MAME build has no supported version: %q", result.Build)
 	}
+	platformPath := filepath.Join(root, "platforms", "Arcade")
+	result.Schema, err = catalogschema.ImportVersion(platformPath, options.Schema)
+	if err != nil {
+		return result, err
+	}
+	options.Schema = result.Schema
 	result.Classification, err = resolveArcadeClassification(result.Version, sourceHash, options)
 	if err != nil {
 		return result, err
@@ -283,16 +295,35 @@ func ImportArcade(path string, options ArcadeOptions) (result ArcadeResult, err 
 		count.Releases += len(selected.Releases)
 		familyCounts[family.Platform] = count
 	}
-	merge, e := planPlatformMerge(filepath.Join(root, "platforms", plan.PlatformName), plan, bundles, options.Progress)
-	if e != nil {
-		return result, e
+	var merge platformMerge
+	var native *nativeArcadeMerge
+	var legacyUnique map[string]bool
+	if options.Schema == 2 {
+		native, err = planNativeArcade(platformPath, plan, bundles, allBundles, options.ImportOptions)
+		if err != nil {
+			return result, err
+		}
+		merge.changes = native.changes
+		legacyUnique = native.legacyUnique
+	} else {
+		merge, err = planPlatformMerge(platformPath, plan, bundles, options.Progress)
+		if err != nil {
+			return result, err
+		}
 	}
 	result.Conflicts = append(result.Conflicts, merge.changes.Conflicts...)
 	for _, bundle := range bundles {
-		folder := merge.existingFolder(bundle.Folder)
-		result.Titles[folder] = bundle.Title
 		for _, release := range bundle.Releases {
-			b := ArcadeBinding{Platform: plan.PlatformName, Family: families[release.Name].Platform, Game: folder, Release: release.Name, Hardware: hardware[release.Name]}
+			folder, edition := merge.existingFolder(bundle.Folder), ""
+			if native != nil {
+				scope, ok := native.scopes[release.Name]
+				if !ok {
+					continue
+				}
+				folder, edition = scope.folder, scope.edition
+			}
+			result.Titles[folder] = bundle.Title
+			b := ArcadeBinding{Platform: plan.PlatformName, Family: families[release.Name].Platform, Game: folder, Edition: edition, Release: release.Name, Hardware: hardware[release.Name]}
 			if !arcadeSafeBinding(b) {
 				return result, fmt.Errorf("unsafe generated binding for %s", release.Name)
 			}
@@ -320,14 +351,24 @@ func ImportArcade(path string, options ArcadeOptions) (result ArcadeResult, err 
 	if e != nil {
 		return result, e
 	}
-	for name, b := range result.Bindings {
-		if previous, ok := existing[name]; ok && previous != b {
-			result.Conflicts = append(result.Conflicts, fmt.Sprintf("%s changes an accepted snapshot binding; platform/card moves require review", name))
-		}
-	}
-	previousConflicts, e := arcadePreviousBindingConflicts(root, result.Snapshot, result.Bindings)
+	previousConflicts, e := arcadePreviousBindingConflicts(root, result.Snapshot, result.Bindings, legacyUnique)
 	if e != nil {
 		return result, e
+	}
+	for _, name := range sortedArcadeKeys(result.Bindings) {
+		b := result.Bindings[name]
+		if previous, ok := existing[name]; ok {
+			// A migrated v1 binding still names its original exact release.
+			// Keep it unqualified when the release identifies one edition.
+			if previous.Edition == "" && legacyUnique[name] {
+				b.Edition = ""
+			}
+			if previous != b {
+				result.Conflicts = append(result.Conflicts, fmt.Sprintf("%s changes an accepted snapshot binding; platform/card/edition moves require review", name))
+			} else {
+				result.Bindings[name] = previous
+			}
+		}
 	}
 	result.Conflicts = append(result.Conflicts, previousConflicts...)
 	if len(result.Conflicts) > 0 && options.Apply {
@@ -347,7 +388,12 @@ func ImportArcade(path string, options ArcadeOptions) (result ArcadeResult, err 
 	if err = atomicfile.WriteFile(filepath.Join(sourceDir, "catalog-planned.yaml"), []byte(arcadeYAML(map[string]any{"sets": result.Bindings})), 0o644); err != nil {
 		return result, err
 	}
-	if _, e = writeImportedPlatform(filepath.Join(root, "platforms", plan.PlatformName), plan, bundles, options.ImportOptions, merge); e != nil {
+	if native != nil {
+		e = native.publish(platformPath)
+	} else {
+		_, e = writeImportedPlatform(platformPath, plan, bundles, options.ImportOptions, merge)
+	}
+	if e != nil {
 		return result, fmt.Errorf("arcade catalog import failed: %w", e)
 	}
 	result.Platforms[0].Applied = true

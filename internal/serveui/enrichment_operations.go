@@ -15,6 +15,7 @@ import (
 
 	"rommeta/internal/catalogchanges"
 	"rommeta/internal/catalogedit"
+	"rommeta/internal/catalogfold"
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/enrichment"
 	"rommeta/internal/exporter"
@@ -43,6 +44,7 @@ type enrichmentSelection struct {
 	Type   string `json:"type"`
 }
 type enrichmentRequest struct {
+	History     bool                  `json:"history,omitempty"`
 	Platforms   []string              `json:"platforms,omitempty"`
 	Concurrency int                   `json:"concurrency,omitempty"`
 	Platform    string                `json:"platform"`
@@ -50,16 +52,19 @@ type enrichmentRequest struct {
 	Jobs        []enrichmentSelection `json:"jobs"`
 }
 type enrichmentTask struct {
-	RetryOperation string            `json:"retry_operation,omitempty"`
-	Platform       string            `json:"platform"`
-	Workers        int               `json:"workers"`
-	Source         string            `json:"source"`
-	Type           string            `json:"type"`
-	State          string            `json:"state"`
-	Counts         enrichment.Counts `json:"counts"`
-	Error          string            `json:"error,omitempty"`
+	History        *catalogfold.MutationResult `json:"history,omitempty"`
+	RetryOperation string                      `json:"retry_operation,omitempty"`
+	Platform       string                      `json:"platform"`
+	Workers        int                         `json:"workers"`
+	Source         string                      `json:"source"`
+	Type           string                      `json:"type"`
+	State          string                      `json:"state"`
+	Counts         enrichment.Counts           `json:"counts"`
+	Error          string                      `json:"error,omitempty"`
 }
 type enrichmentState struct {
+	History     bool                          `json:"history,omitempty"`
+	StageBytes  int64                         `json:"stage_bytes,omitempty"`
 	Platforms   []string                      `json:"platforms"`
 	Concurrency int                           `json:"concurrency"`
 	Workers     map[int]taskprogress.Snapshot `json:"workers,omitempty"`
@@ -167,6 +172,10 @@ func (s *server) enrichmentPlan(w http.ResponseWriter, r *http.Request) {
 	if len(platforms) == 0 && input.Platform != "" {
 		platforms = []string{input.Platform}
 	}
+	if input.History && (len(platforms) != 1 || input.Platform != "" && input.Platform != platforms[0]) {
+		writeError(w, 400, fmt.Errorf("history requires one exact platform"))
+		return
+	}
 	if len(platforms) == 0 || len(platforms) > 256 {
 		writeError(w, 400, fmt.Errorf("select between 1 and 256 platforms"))
 		return
@@ -187,7 +196,7 @@ func (s *server) enrichmentPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		selected[job] = true
 	}
-	state := &enrichmentState{Jobs: []enrichmentTask{}, Platforms: append([]string(nil), platforms...), Concurrency: input.Concurrency}
+	state := &enrichmentState{History: input.History, Jobs: []enrichmentTask{}, Platforms: append([]string(nil), platforms...), Concurrency: input.Concurrency}
 	seen := map[string]bool{}
 	available := 0
 	for _, platform := range platforms {
@@ -226,6 +235,20 @@ func (s *server) enrichmentPlan(w http.ResponseWriter, r *http.Request) {
 	if available == 0 {
 		writeError(w, 400, fmt.Errorf("no selected source is available for these platforms"))
 		return
+	}
+	if input.History {
+		var jobs []enrichment.Job
+		for _, task := range state.Jobs {
+			if task.State == "pending" {
+				jobs = append(jobs, enrichment.Job{Source: task.Source, Type: task.Type})
+			}
+		}
+		size, err := enrichment.HistoryStageBytes(enrichment.Options{DataRoot: s.root, Platform: platforms[0]}, jobs)
+		if err != nil {
+			writeError(w, 400, err)
+			return
+		}
+		state.StageBytes = size
 	}
 	s.operationsMu.Lock()
 	s.expireOperationsLocked()
@@ -357,7 +380,18 @@ func (s *server) runEnrichment(op libraryOperation, config store.SourcesConfig, 
 				current.Enrichment.Progress = p
 			})
 		}
-		result, err := run(enrichment.Job{Source: task.Source, Type: task.Type, Platform: task.Platform, Automatic: true}, enrichment.Options{DataRoot: s.root, Platform: task.Platform, PlatformRegistry: registry, Apply: true, Concurrency: op.Enrichment.Concurrency, ConcurrencySet: op.Enrichment.Concurrency > 0}, config, progress)
+		job := enrichment.Job{Source: task.Source, Type: task.Type, Platform: task.Platform, Automatic: true}
+		options := enrichment.Options{DataRoot: s.root, Platform: task.Platform, PlatformRegistry: registry, Apply: true, Concurrency: op.Enrichment.Concurrency, ConcurrencySet: op.Enrichment.Concurrency > 0}
+		var result any
+		var err error
+		var history *catalogfold.MutationResult
+		if op.Enrichment.History {
+			var record catalogfold.MutationResult
+			result, record, err = enrichment.RunRecorded(job, options, config, progress, "web", run)
+			history = &record
+		} else {
+			result, err = run(job, options, config, progress)
+		}
 		counts := enrichment.Summarize(result)
 		status, message := "succeeded", ""
 		if err != nil {
@@ -365,7 +399,10 @@ func (s *server) runEnrichment(op libraryOperation, config store.SourcesConfig, 
 			message = enrichmentText(config, err.Error())
 			var partial *fetchstate.PartialError
 			var unresolved *platformnames.ResolutionError
-			if errors.As(err, &unresolved) {
+			if history != nil && history.Published {
+				// Keep the warning visible and do not offer a retry of committed data.
+				status = "succeeded"
+			} else if errors.As(err, &unresolved) {
 				status = "skipped"
 			} else if errors.As(err, &partial) || errors.Is(err, screenscraper.ErrDailyQuota) {
 				status = "incomplete"
@@ -381,6 +418,7 @@ func (s *server) runEnrichment(op libraryOperation, config store.SourcesConfig, 
 			j := &current.Enrichment.Jobs[index]
 			j.State = status
 			j.Counts = counts
+			j.History = history
 			j.Error = message
 		})
 	}

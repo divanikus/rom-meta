@@ -8,6 +8,7 @@ import (
 
 	"rommeta/internal/appinfo"
 	"rommeta/internal/catalog"
+	"rommeta/internal/catalogaccess"
 	"rommeta/internal/catalogchanges"
 	"rommeta/internal/catalogedit"
 	"rommeta/internal/catalogfs"
@@ -45,9 +46,24 @@ func runCommand() (code int) {
 		return
 	}
 
-	if root, needed := catalogWriterRoot(args); needed {
+	writeRoot, writing := catalogWriterRoot(args)
+	if writing {
+		if err := catalogaccess.Check(writeRoot); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+	}
+	if root, needed := catalogReaderRoot(args); needed && !writing {
+		release, err := catalogaccess.Read(root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		defer release()
+	}
+	if writing {
 		var err error
-		releaseWriter, err = catalogedit.Lock(root)
+		releaseWriter, err = catalogedit.Lock(writeRoot)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 2
@@ -200,7 +216,7 @@ First catalog:
   rom-meta init <catalog>
   rom-meta dat plan <platform.dat-or-zip>
   rom-meta dat import <platform.dat-or-zip> --data-root <catalog>
-  rom-meta dat import <platform.dat-or-zip> --data-root <catalog> --apply
+  rom-meta dat import <platform.dat-or-zip> --data-root <catalog> --apply [--history]
   rom-meta serve --data-root <catalog>
 
 Commands:
@@ -230,25 +246,47 @@ func printCatalogUsage() {
 	fmt.Println(`rom-meta catalog inspects and cleans the local portable catalog.
 
 Usage:
+  rom-meta catalog edition-apply --platform <folder> [--data-root <root>] (--template | --decisions <file> [--json] [--apply --revision <token>])
+  rom-meta catalog disc-apply --platform <folder> [--data-root <root>] (--template | (--decisions <file> | --reviewed <file>) [--json] [--apply --revision <token>])
+  rom-meta catalog disc-review --platform <folder> [--platform <folder> ...] [--data-root <root>] [--json] [--original-root <root> --review <file> ...]
+  rom-meta catalog inspect --platform <folder> [--data-root <root>] [--json] [--preview-v2 [--assemble-disc-sets] [--defer-disc-review] [--review <file>] [--profile <file>]]
+  rom-meta catalog inspect --platform <folder> [--data-root <root>] --preview-v2 [--assemble-disc-sets] --review-template
+  rom-meta catalog migrate --platform <folder> [--assemble-disc-sets] [--defer-disc-review] [--review <file>] [--data-root <root>] [--json] [--apply --revision <token>]
+  rom-meta catalog migrate --recover <id> [--data-root <root>] [--json] [--apply --revision <token>]
+  rom-meta catalog history [--data-root <root>] [--platform <name>] [--card <text>] [--json]
+  rom-meta catalog history usage [--data-root <root>] [--json]
+  rom-meta catalog history expire --before <date> [--apply --revision <revision>] [--data-root <root>] [--json]
+  rom-meta catalog history show|diff <id> [--data-root <root>] [--json]
+  rom-meta catalog history undo|redo <id> [--data-root <root>] [--apply [--revision <revision>] [--keep-backup]] [--json]
   rom-meta catalog status [--data-root <root>] [--platform <name>] [--details]
   rom-meta catalog prune-empty [--data-root <root>] [--platform <name>] [--details] [--apply]
   rom-meta catalog media-names [--data-root <root>] [--platform <name>] [--source launchbox] [--match <text>] [--details] [--apply]
-  rom-meta catalog split --data-root <root> --review-plan <json> [--details] [--apply]
-  rom-meta catalog fold [--data-root <root>] [--platform <name>] [--match <text>] [--editions-only] [--review-plan <json>] [--details] [--apply|--interactive] [--keep-backup]
+  rom-meta catalog split --data-root <root> --review-plan <json> [--details] [--apply] [--keep-backup] [--history]
+  rom-meta catalog fold [--data-root <root>] [--platform <name>] [--match <text>] [--editions-only] [--review-plan <json>] [--details] [--apply|--interactive] [--keep-backup] [--history]
 
 Commands:
   status       Report platform, game, release, metadata coverage, media, and empty-game counts.
   prune-empty  Delete empty games only when --apply is passed.
   media-names  Label existing artwork variants offline using saved source categories.
+  inspect      Check v1 and v2 cards and their companion references without writes.
+  edition-apply  Preview or journal same-card edition splits.
+  disc-apply   Preview or journal confirmed native disc decisions.
+  disc-review  Prepare read-only proposals for deferred v2 discs.
+  migrate      Preview or journal a v1 to v2 platform migration, or recover an interruption.
+  history      Inspect, preview and reverse recorded catalog transactions.
   backups      List retained backups; --delete <name> --apply removes one.
   fold         Preview or merge game folders using source IDs or accepted MAME relationships.
 
 Options:
-  --keep-backup       Retain originals after fold; off by default.
+  --assemble-disc-sets  Include eligible local disc sets in v2 inspection or migration.
+  --defer-disc-review   Preserve unresolved discs for later review in v2.
+  --review-template     Draft disc sets, alternative pressings and standalone releases in YAML.
+  --history           Opt in to history for fold or split. Migration always records history.
+  --keep-backup       Retain originals after fold, split, undo or redo. Off by default.
   --data-root <root>  Data root containing platforms/.
-  --platform <name>   Limit to one platform. Short aliases such as n64 or pcengine are accepted.
+  --platform <name>   Limit to one platform. Inspect and migrate require the exact folder.
   --details           Include detailed status, cleanup, or fold candidates.
-  --apply             Apply prune-empty deletion or fold merges. Without it, mutating commands are dry runs.
+  --apply             Confirm a write. Without it, mutating commands are dry runs.
   --interactive       Review fold candidates one by one. yes applies; no saves a rejection marker.`)
 }
 
@@ -281,8 +319,8 @@ func printCatalogFoldUsage() {
 	fmt.Println(`rom-meta catalog fold merges compatible game bundles while preserving metadata.
 
 Usage:
-  rom-meta catalog split --data-root <root> --review-plan <json> [--details] [--apply]
-  rom-meta catalog fold [--data-root <root>] [--platform <name>] [--match <text>] [--editions-only] [--review-plan <json>] [--details] [--apply|--interactive] [--keep-backup]
+  rom-meta catalog split --data-root <root> --review-plan <json> [--details] [--apply] [--keep-backup] [--history]
+  rom-meta catalog fold [--data-root <root>] [--platform <name>] [--match <text>] [--editions-only] [--review-plan <json>] [--details] [--apply|--interactive] [--keep-backup] [--history]
 
 Options:
   --data-root <root>  Data root containing platforms/.
@@ -294,6 +332,10 @@ Options:
   --apply             Merge eligible candidates; held groups remain unchanged. Default: dry run.
   --interactive       Ask "Apply fold? yes/no/skip/quit" for each candidate.
   --keep-backup       Retain originals under backups/ after success; off by default.
+  --history           Estimate on dry run. Record decisions under .rommeta/history/ on apply.
+                      Saves prior metadata, notes and media locally. Unsupported files, unsafe
+                      archives or suspected secrets block the write. MAME folds include set bindings.
+                      Off by default. Use catalog history to inspect and preview undo.
 
 Regional titles and existing files:
   Saved provider aliases can link regional titles on the same platform.

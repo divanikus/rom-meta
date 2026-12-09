@@ -25,6 +25,7 @@ type snapshot struct {
 	URL    string `json:"url,omitempty"`
 }
 type variant struct {
+	Edition   string   `json:"edition,omitempty"`
 	Key       string   `json:"key"`
 	Title     string   `json:"title,omitempty"`
 	Kind      string   `json:"kind"`
@@ -183,6 +184,9 @@ func validateEntry(e entry) error {
 			return fmt.Errorf("unsafe catalog name %q", s)
 		}
 	}
+	if e.Variant.Edition != "" && (!safeName(e.Variant.Edition) || e.Variant.BasedOn == "") {
+		return fmt.Errorf("a qualified release needs an edition and based_on")
+	}
 	if e.Variant.BasedOn != "" && (!safeName(e.Variant.BasedOn) || strings.HasPrefix(e.Variant.BasedOn, ".")) {
 		return fmt.Errorf("unsafe base reference")
 	}
@@ -215,7 +219,7 @@ func validateEntry(e entry) error {
 	}
 	_, hasGame := e.Expected["game.yaml"]
 	_, hasFP := e.Expected["fingerprints.yaml"]
-	if len(e.Expected) != 2 || !hasGame || !hasFP || (e.NewGame == nil && (!validHash(e.Expected["game.yaml"], 32) || !validHash(e.Expected["fingerprints.yaml"], 32))) || (e.NewGame != nil && (e.Expected["game.yaml"] != "" || e.Expected["fingerprints.yaml"] != "")) {
+	if len(e.Expected) != 2 || !hasGame || !hasFP || (e.NewGame == nil && (!validHash(e.Expected["game.yaml"], 32) || e.Expected["fingerprints.yaml"] != "" && !validHash(e.Expected["fingerprints.yaml"], 32))) || (e.NewGame != nil && (e.Expected["game.yaml"] != "" || e.Expected["fingerprints.yaml"] != "")) {
 		return fmt.Errorf("expected SHA256 of both catalog documents required")
 	}
 	switch e.Evidence.Relationship {

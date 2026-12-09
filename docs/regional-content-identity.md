@@ -29,7 +29,7 @@ Unknown qualifiers and free-form demo-disc issue subtitles remain conservative.
 A title word such as `Demo Racer` does not classify a release as a demo.
 Saved release tags, explicit card labels and scoped provider content types also
 constrain existing cards. Unknown product mixtures or missing releases require
-review; a retail/demo/beta mixture alone is valid (ADR 0088).
+review; a retail/demo/beta mixture alone is valid.
 
 For ordinary provider-based fold, every pair in the proposed group needs:
 
@@ -80,7 +80,7 @@ fingerprint fields survive; fresh DAT-owned values retain their normal priority.
 ## Preservation and limits
 
 Automatic fold, interactive approval and ordinary hash-bound plans enforce the
-same product/edition boundary. Explicit `identity_review` (ADR 0089) can resolve
+same product/edition boundary. Explicit `identity_review` can resolve
 independently proved regional content equivalence and obsolete keys; it requires
 complete releases, previous-key acknowledgements, evidence URLs and fresh hashes. Review plans approve membership/identity. An
 explicit `development_parent` can retire former release-stage keys only for

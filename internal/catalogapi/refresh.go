@@ -75,6 +75,7 @@ func (s *LookupServer) refresh() error {
 	s.exportKey = ""
 	s.cache = map[string]boundFile{}
 	s.assets = map[string]boundFile{}
+	s.ownership = nil
 	s.version = version
 	return nil
 }

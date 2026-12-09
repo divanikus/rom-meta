@@ -22,10 +22,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 7
+const schemaVersion = 8
 
 // Game is the cached subset of game.yaml used by fetchers.
 type Game struct {
+	NativeMetadata
 	ArcadePlatform string                `json:"arcade_platform,omitempty"`
 	Platform       string                `json:"platform"`
 	Folder         string                `json:"folder"`
@@ -43,11 +44,14 @@ type Game struct {
 
 // Release is the cached release subset used for source matching.
 type Release struct {
-	MAMESet string   `json:"mame_set,omitempty"`
-	Name    string   `json:"name"`
-	Title   string   `json:"title,omitempty"`
-	Regions []string `json:"regions,omitempty"`
-	Tags    []string `json:"tags,omitempty"`
+	Edition      string   `json:"edition,omitempty"`
+	EditionTitle string   `json:"edition_title,omitempty"`
+	Languages    []string `json:"languages,omitempty"`
+	MAMESet      string   `json:"mame_set,omitempty"`
+	Name         string   `json:"name"`
+	Title        string   `json:"title,omitempty"`
+	Regions      []string `json:"regions,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
 }
 
 // SourceStat is the cached source stanza coverage used by status reports.
@@ -59,16 +63,19 @@ type SourceStat struct {
 
 // Fingerprint belongs to one explicit official release or derived variant.
 type Fingerprint struct {
-	PayloadKind string `json:"payload_kind,omitempty"`
-	Variant     string `json:"variant,omitempty"`
-	Release     string `json:"release,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Size        int64  `json:"size,omitempty"`
-	CRC32       string `json:"crc32,omitempty"`
-	MD5         string `json:"md5,omitempty"`
-	SHA1        string `json:"sha1,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
-	Format      string `json:"format,omitempty"`
+	Edition      string `json:"edition,omitempty"`
+	Disc         string `json:"disc,omitempty"`
+	FilenameHint bool   `json:"filename_hint,omitempty"`
+	PayloadKind  string `json:"payload_kind,omitempty"`
+	Variant      string `json:"variant,omitempty"`
+	Release      string `json:"release,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Size         int64  `json:"size,omitempty"`
+	CRC32        string `json:"crc32,omitempty"`
+	MD5          string `json:"md5,omitempty"`
+	SHA1         string `json:"sha1,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+	Format       string `json:"format,omitempty"`
 }
 
 // MediaURL is a source-provided downloadable media URL found in game.yaml.
@@ -189,7 +196,7 @@ func ReadGameBundle(dataRoot, platform, folder string) (Game, error) {
 	if err != nil {
 		return Game{}, err
 	}
-	game.Fingerprints, err = readFingerprintsYAML(filepath.Join(game.Path, "fingerprints.yaml"))
+	game.Fingerprints, err = readBundleFingerprints(game, filepath.Join(game.Path, "fingerprints.yaml"), nil)
 	if err != nil {
 		return Game{}, err
 	}
@@ -220,10 +227,10 @@ func ReadGameDocument(dataRoot, platform, folder string) (Game, *catalogyaml.Doc
 	if err != nil {
 		return Game{}, nil, fmt.Errorf("parse %s: %w", gamePath, err)
 	}
-	if _, err := catalogyaml.Variants(document.Root()); err != nil {
-		return Game{}, nil, err
+	game, err := parseCatalogGame(document, contents)
+	if err != nil {
+		return Game{}, nil, fmt.Errorf("parse %s: %w", gamePath, err)
 	}
-	game := gameFromDocument(document)
 	game.Platform = platform
 	game.Folder = folder
 	game.Path = filepath.Dir(gamePath)
@@ -306,7 +313,7 @@ CREATE TABLE IF NOT EXISTS catalog_cache_meta (
 		if err := c.migrateArcadeIdentity(); err != nil {
 			return err
 		}
-	case version == 3, version == 4, version == 5, version == 6:
+	case version == 3, version == 4, version == 5, version == 6, version == 7:
 	case version != schemaVersion:
 		return incompatibleCacheError(c.path, fmt.Sprintf("schema version %d, expected %d", version, schemaVersion))
 	}
@@ -320,6 +327,11 @@ CREATE TABLE IF NOT EXISTS catalog_cache_meta (
 	// Reparse media ownership after preserving grouped edition boundaries.
 	if version > 0 && version < 7 {
 		if _, err := c.db.Exec("UPDATE catalog_games SET size = -2"); err != nil {
+			return err
+		}
+	}
+	if version > 0 && version < 8 {
+		if err := c.migrateNative(); err != nil {
 			return err
 		}
 	}
@@ -340,6 +352,7 @@ CREATE TABLE IF NOT EXISTS catalog_games (
 	title TEXT,
 	default_release TEXT,
 	arcade_platform TEXT NOT NULL DEFAULT '',
+	native_json TEXT NOT NULL DEFAULT '{}',
 	variants_json TEXT NOT NULL DEFAULT '[]',
 	releases_json TEXT NOT NULL,
 	aliases_json TEXT NOT NULL,
@@ -428,7 +441,7 @@ func (c *cache) walkGames(options ReadOptions, progress taskprogress.Func, fn Ga
 			return 0, 0, err
 		}
 		for _, entry := range entries {
-			if isCatalogGameEntry(entry) {
+			if catalogfs.IsCardDir(platformPath, entry) && !catalogrules.IsIgnoredGameFolder(entry.Name()) {
 				gameCount++
 			}
 		}
@@ -446,7 +459,7 @@ func (c *cache) walkGames(options ReadOptions, progress taskprogress.Func, fn Ga
 			return 0, 0, err
 		}
 		for _, entry := range entries {
-			if !isCatalogGameEntry(entry) {
+			if !catalogfs.IsCardDir(platformPath, entry) || catalogrules.IsIgnoredGameFolder(entry.Name()) {
 				continue
 			}
 			current++
@@ -523,13 +536,6 @@ func filterMediaURLs(values []MediaURL, ignored map[string]bool) []MediaURL {
 		}
 	}
 	return filtered
-}
-
-func isCatalogGameEntry(entry os.DirEntry) bool {
-	return entry.IsDir() &&
-		!strings.HasPrefix(entry.Name(), ".") &&
-		!strings.HasPrefix(entry.Name(), "_") &&
-		!catalogrules.IsIgnoredGameFolder(entry.Name())
 }
 
 func isSafeCatalogName(value string) bool {
@@ -623,7 +629,7 @@ func (c *cache) readGame(path, platform, folder string, options ReadOptions) (Ga
 	if err != nil {
 		return Game{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	fingerprints, err := readFingerprintsYAML(fingerprintPath)
+	fingerprints, err := readBundleFingerprints(game, fingerprintPath, contents)
 	if err != nil {
 		return Game{}, err
 	}
@@ -640,11 +646,11 @@ func (c *cache) readGame(path, platform, folder string, options ReadOptions) (Ga
 
 func (c *cache) cachedGame(key, path, platform, folder string, stamp bundleStamp) (Game, bool, error) {
 	row := c.tx.QueryRow(`
-SELECT title, default_release, arcade_platform, variants_json, releases_json, aliases_json, sources_json, source_stats_json, media_urls_json, fingerprints_json
+SELECT title, default_release, arcade_platform, native_json, variants_json, releases_json, aliases_json, sources_json, source_stats_json, media_urls_json, fingerprints_json
 FROM catalog_games
 WHERE path = ? AND size = ? AND mtime_ns = ? AND fingerprint_size = ? AND fingerprint_mtime_ns = ?`, key, stamp.size, stamp.mtimeNS, stamp.fingerprintSize, stamp.fingerprintMTimeNS)
-	var title, defaultRelease, arcadePlatform, variantsJSON, releasesJSON, aliasesJSON, sourcesJSON, sourceStatsJSON, mediaURLsJSON, fingerprintsJSON string
-	if err := row.Scan(&title, &defaultRelease, &arcadePlatform, &variantsJSON, &releasesJSON, &aliasesJSON, &sourcesJSON, &sourceStatsJSON, &mediaURLsJSON, &fingerprintsJSON); err != nil {
+	var title, defaultRelease, arcadePlatform, nativeJSON, variantsJSON, releasesJSON, aliasesJSON, sourcesJSON, sourceStatsJSON, mediaURLsJSON, fingerprintsJSON string
+	if err := row.Scan(&title, &defaultRelease, &arcadePlatform, &nativeJSON, &variantsJSON, &releasesJSON, &aliasesJSON, &sourcesJSON, &sourceStatsJSON, &mediaURLsJSON, &fingerprintsJSON); err != nil {
 		if err == sql.ErrNoRows {
 			return Game{}, false, nil
 		}
@@ -657,6 +663,9 @@ WHERE path = ? AND size = ? AND mtime_ns = ? AND fingerprint_size = ? AND finger
 		Title:          title,
 		DefaultRelease: defaultRelease,
 		ArcadePlatform: arcadePlatform,
+	}
+	if err := decodeJSON(nativeJSON, &game.NativeMetadata); err != nil {
+		return Game{}, false, err
 	}
 	if err := decodeJSON(variantsJSON, &game.Variants); err != nil {
 		return Game{}, false, err
@@ -708,6 +717,10 @@ func (c *cache) cachedExistingSource(key, path, platform, folder string, stamp b
 }
 
 func (c *cache) storeGame(key string, stamp bundleStamp, game Game) error {
+	nativeJSON, err := encodeJSON(game.NativeMetadata)
+	if err != nil {
+		return err
+	}
 	variantsJSON, err := encodeJSON(game.Variants)
 	if err != nil {
 		return err
@@ -739,8 +752,8 @@ func (c *cache) storeGame(key string, stamp bundleStamp, game Game) error {
 	_, err = c.tx.Exec(`
 INSERT INTO catalog_games (
 	path, size, mtime_ns, fingerprint_size, fingerprint_mtime_ns, platform, folder, title, default_release, arcade_platform,
-	variants_json, releases_json, aliases_json, sources_json, source_stats_json, media_urls_json, fingerprints_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	native_json, variants_json, releases_json, aliases_json, sources_json, source_stats_json, media_urls_json, fingerprints_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(path) DO UPDATE SET
 	size = excluded.size,
 	mtime_ns = excluded.mtime_ns,
@@ -751,6 +764,7 @@ ON CONFLICT(path) DO UPDATE SET
 	title = excluded.title,
 	default_release = excluded.default_release,
 	arcade_platform = excluded.arcade_platform,
+	native_json = excluded.native_json,
 	variants_json = excluded.variants_json,
 	releases_json = excluded.releases_json,
 	aliases_json = excluded.aliases_json,
@@ -759,7 +773,7 @@ ON CONFLICT(path) DO UPDATE SET
 	media_urls_json = excluded.media_urls_json,
 	fingerprints_json = excluded.fingerprints_json`,
 		key, stamp.size, stamp.mtimeNS, stamp.fingerprintSize, stamp.fingerprintMTimeNS, game.Platform, game.Folder, game.Title, game.DefaultRelease, game.ArcadePlatform,
-		variantsJSON, releasesJSON, aliasesJSON, sourcesJSON, sourceStatsJSON, mediaURLsJSON, fingerprintsJSON)
+		nativeJSON, variantsJSON, releasesJSON, aliasesJSON, sourcesJSON, sourceStatsJSON, mediaURLsJSON, fingerprintsJSON)
 	return err
 }
 
@@ -815,6 +829,8 @@ func parseFingerprintsYAML(contents []byte) ([]Fingerprint, error) {
 		file := catalogyaml.Value(item, "file")
 		dump := catalogyaml.Value(item, "dump")
 		fingerprint := Fingerprint{
+			Edition:     catalogyaml.Scalar(catalogyaml.Value(item, "edition")),
+			Disc:        catalogyaml.Scalar(catalogyaml.Value(item, "disc")),
 			PayloadKind: catalogyaml.Scalar(catalogyaml.Value(file, "kind")),
 			Variant:     catalogyaml.Scalar(catalogyaml.Value(item, "variant")),
 			Release:     catalogyaml.Scalar(catalogyaml.Value(item, "release")),
@@ -825,6 +841,9 @@ func parseFingerprintsYAML(contents []byte) ([]Fingerprint, error) {
 			SHA1:        strings.ToLower(catalogyaml.Scalar(catalogyaml.Value(file, "sha1"))),
 			SHA256:      strings.ToLower(catalogyaml.Scalar(catalogyaml.Value(file, "sha256"))),
 			Format:      strings.ToLower(catalogyaml.Scalar(catalogyaml.Value(dump, "format"))),
+		}
+		if file != nil && (fingerprint.Edition != "" || fingerprint.Disc != "" || catalogyaml.Scalar(catalogyaml.Value(document.Root(), "schema_version")) == "2") {
+			fingerprint.FilenameHint = isFilenameHint(file)
 		}
 		if fingerprint.Release != "" && fingerprint.Variant != "" {
 			return fmt.Errorf("fingerprint must not contain both release and variant")

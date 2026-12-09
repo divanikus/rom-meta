@@ -10,12 +10,14 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
 
 var errArcadeSnapshot = errors.New("MAME catalog snapshot selection required")
 
 type arcadeBinding struct {
+	Edition  string `yaml:"edition,omitempty"`
 	Platform string `yaml:"platform"`
 	Game     string `yaml:"game"`
 	Release  string `yaml:"release"`
@@ -112,6 +114,32 @@ func bindArcade(root string, index *arcadeIndex, record *Record, profile Profile
 			g.name = binding.Game
 		}
 		index.Games[path] = g
+	}
+	version, err := catalogschema.ExplicitNodeVersion(g.root)
+	if err != nil {
+		return err
+	}
+	if version == 2 {
+		c, err := manualNative(g)
+		if err != nil {
+			return err
+		}
+		if c.Game.AddonFor != nil {
+			record.Status, record.Reason = "unsupported", "Saved MAME binding identifies an add-on. Inventory only."
+			record.AddonFor = c.Game.AddonFor.Card
+			record.Addon = &AddonIdentity{Card: binding.Game, Edition: binding.Edition, Release: binding.Release}
+			return nil
+		}
+		ed, err := selectionEdition(c, binding.Edition, binding.Release, "")
+		if err != nil {
+			return err
+		}
+		g, err = projectNativeGame(g, c, ed, binding.Release, "")
+		if err != nil {
+			return err
+		}
+	} else if binding.Edition != "" {
+		return fmt.Errorf("edition requires a native MAME card")
 	}
 	release := catalogyaml.Value(catalogyaml.Value(g.root, "releases"), binding.Release)
 	authority := catalogyaml.Value(release, "authority")

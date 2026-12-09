@@ -93,7 +93,7 @@ func walkStatusGames(ctx context.Context, root, filter string, progress taskprog
 				return 0, 0, err
 			}
 			folder := entry.Name()
-			if !entry.IsDir() || strings.HasPrefix(folder, ".") || strings.HasPrefix(folder, "_") || catalogrules.IsIgnoredGameFolder(folder) {
+			if !catalogfs.IsCardDir(filepath.Join(root, "platforms", name), entry) || catalogrules.IsIgnoredGameFolder(folder) {
 				continue
 			}
 			batch = append(batch, folder)

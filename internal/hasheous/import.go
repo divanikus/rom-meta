@@ -2,6 +2,7 @@ package hasheous
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 
 // ImportOptions controls Hasheous hash lookup enrichment.
 type ImportOptions struct {
+	CatalogRoot    string // Optional isolated catalog. Credentials, caches and reports stay under DataRoot.
 	DataRoot       string
 	Platform       string
 	Apply          bool
@@ -220,7 +222,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 	}
 	reportStage(options.Progress, options.Apply, "opening catalog cache", 0, 0, catalogcache.Path(dataRoot))
 	pipeline := newImportPipeline(options, settings, client, result)
-	platformCount, gameCount, scanErr := streamCatalogGames(dataRoot, options.Platform, "hasheous", options.ForceOverwrite, pipeline.catalogProgress, pipeline.submit)
+	platformCount, gameCount, scanErr := streamCatalogGames(cmp.Or(options.CatalogRoot, dataRoot), options.Platform, "hasheous", options.ForceOverwrite, pipeline.catalogProgress, pipeline.submit)
 	result, err = pipeline.finish(scanErr)
 	result.PlatformCount = platformCount
 	result.GameBundleCount = gameCount

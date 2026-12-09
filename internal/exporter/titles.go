@@ -142,25 +142,23 @@ func sortedTitleValues(values []string) []string {
 	return out
 }
 
-// OriginalGameTitle returns the unmodified game's regional title for a native
-// library card. Exported derivative filenames and title policies stay separate.
-func OriginalGameTitle(gameYAML []byte, release string) (string, error) {
-	doc, err := catalogyaml.Parse(gameYAML)
-	if err != nil {
-		return "", err
-	}
+// OriginalGameDisplay separates the regional heading from mastering codes in
+// the original release name for native translation projection.
+func OriginalGameDisplay(root *yaml.Node, release string) (title string, mastering []string) {
 	if release != "" {
-		if catalogyaml.Value(catalogyaml.Value(doc.Root(), "releases"), release) == nil {
-			return "", fmt.Errorf("original title release missing")
-		}
-		if title := releaseTitleContext(doc.Root(), release).Regional; title != "" {
-			return title, nil
-		}
+		title = buildReleaseTitleContext(root, release, &mastering).Regional
 	}
-	return field(doc.Root(), "title"), nil
+	if title == "" {
+		title = field(root, "title")
+	}
+	return title, mastering
 }
 
 func releaseTitleContext(root *yaml.Node, release string) *TitleContext {
+	return buildReleaseTitleContext(root, release, nil)
+}
+
+func buildReleaseTitleContext(root *yaml.Node, release string, mastering *[]string) *TitleContext {
 	node := catalogyaml.Value(catalogyaml.Value(root, "releases"), release)
 	authority := catalogyaml.Value(node, "authority")
 	raw := field(authority, "entry_name")
@@ -168,13 +166,15 @@ func releaseTitleContext(root *yaml.Node, release string) *TitleContext {
 		raw = release
 	}
 	context := &TitleContext{Release: raw, Regions: catalogyaml.Strings(catalogyaml.Value(node, "regions")), Languages: catalogyaml.Strings(catalogyaml.Value(node, "languages"))}
-	context.Regional = cleanRegionalTitle(raw, context)
+	context.Regional = cleanRegionalTitle(raw, context, mastering)
 	// Recognize the exact base written by the DAT importer; it is not a manual
 	// display override. Other per-release titles include MAME descriptions.
 	plain, _ := splitTitleLabels(raw)
 	imported, _ := titleSuffixes(plain)
 	if declared := field(node, "title"); declared != "" && declared != imported {
-		context.Regional = cleanRegionalTitle(declared, context)
+		// A title override is owner-facing text, so mastering detection uses
+		// the original authority name only.
+		context.Regional = cleanRegionalTitle(declared, context, nil)
 	}
 	// A MAME entry_name is a machine identifier, not its human description.
 	if strings.EqualFold(field(authority, "source"), "mame") {
@@ -192,12 +192,15 @@ func releaseTitleContext(root *yaml.Node, release string) *TitleContext {
 	return context
 }
 
-func cleanRegionalTitle(raw string, context *TitleContext) string {
+var titleMasteringRE = regexp.MustCompile(`(?i)^[0-9]+m$`)
+
+func cleanRegionalTitle(raw string, context *TitleContext, mastering *[]string) string {
 	plain, labels := splitTitleLabels(raw)
 	context.Labels = appendTitleLabels(context.Labels, labels...)
 	base, groups := titleSuffixes(plain)
 	for _, group := range groups {
 		technical := true
+		var codes []string
 		for _, token := range strings.Split(group, ",") {
 			token = strings.TrimSpace(token)
 			if region, ok := regions.NormalizeDATDisplay(token); ok {
@@ -222,10 +225,16 @@ func cleanRegionalTitle(raw string, context *TitleContext) string {
 				context.Disc = token
 				continue
 			}
+			if mastering != nil && titleMasteringRE.MatchString(token) {
+				codes = append(codes, token)
+				continue
+			}
 			technical = false
 		}
 		if !technical {
 			base += " (" + group + ")"
+		} else if len(codes) != 0 {
+			*mastering = append(*mastering, codes...)
 		}
 	}
 	return base
@@ -374,7 +383,8 @@ func applyExportTitles(plan *Plan) error {
 		}
 		r.Fields["title"] = renderExportTitle(*r, p, p.Mode, nil, false)
 		if !r.Hidden && r.Status == "matched" && r.Game != "" {
-			groups[r.Game] = append(groups[r.Game], i)
+			key := r.Game + "\x00" + r.Edition
+			groups[key] = append(groups[key], i)
 		}
 	}
 	for _, ids := range groups {

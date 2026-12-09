@@ -1,5 +1,8 @@
 # Prepared translations and other derived variants
 
+This guide covers the v1 preparation and export workflows. For recording
+a known filename before a digest is available, see [v2 inspection](catalog-v2.md#when-only-a-filename-is-known).
+
 A prepared catalog can recognize translated or modified files through their own
 fingerprints and export the original game's metadata/media. Keep a derivative
 inside the original game bundle. The external preparation tool or user supplies

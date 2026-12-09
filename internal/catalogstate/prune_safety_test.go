@@ -116,3 +116,19 @@ func TestPruneRejectsPlatformSymlinkOutsideRoot(t *testing.T) {
 	}
 	mustExist(t, filepath.Join(outside, "Example", "game.yaml"))
 }
+
+func TestSchemaPruneProtectsNewerRegister(t *testing.T) {
+	root := t.TempDir()
+	const folder = "[BIOS] Example"
+	writeGame(t, root, "Platform", folder, "title: BIOS\n")
+	fp := filepath.Join(root, "platforms", "Platform", folder, "fingerprints.yaml")
+	const contents = "schema_version: 3\nitems: []\n"
+	writeFile(t, fp, contents)
+	result, err := PruneEmpty(PruneOptions{DataRoot: root, Apply: true})
+	if err == nil || !strings.Contains(err.Error(), "schema_version") || result.DeletedGameCount != 0 {
+		t.Fatal(result, err)
+	}
+	if b, err := os.ReadFile(fp); err != nil || string(b) != contents {
+		t.Fatal("changed future fingerprint register", err)
+	}
+}

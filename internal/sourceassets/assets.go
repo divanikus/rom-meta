@@ -2,6 +2,7 @@ package sourceassets
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 
 	"rommeta/internal/catalogcache"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/fetchstate"
 	"rommeta/internal/medianames"
@@ -36,6 +38,8 @@ import (
 
 // Options controls source-media downloads from source media stanzas.
 type Options struct {
+	ReportRow        func(map[string]string) error // Optional mapping from isolated paths to durable catalog owners.
+	CatalogRoot      string                        // Optional isolated catalog. Credentials, caches and reports stay under DataRoot.
 	DataRoot         string
 	Source           string
 	Platform         string
@@ -156,7 +160,7 @@ func Fetch(options Options) (result Result, returnErr error) {
 			result.StopReason = returnErr.Error()
 		}
 	}()
-	planWriter, err := openAssetPlanWriter(options.PlanPath, options.PlanFormat, dataRoot, source)
+	planWriter, err := openAssetPlanWriter(options.PlanPath, options.PlanFormat, cmp.Or(options.CatalogRoot, dataRoot), source)
 	if err != nil {
 		return result, err
 	}
@@ -169,6 +173,10 @@ func Fetch(options Options) (result Result, returnErr error) {
 	}
 	if manifestWriter != nil {
 		defer manifestWriter.Abort()
+		manifestWriter.reportRow = options.ReportRow
+		if options.CatalogRoot != "" {
+			manifestWriter.dataRoot = options.CatalogRoot
+		}
 	}
 
 	urlSigner, err := sourceMediaURLSigner(dataRoot, source, options.Apply)
@@ -205,7 +213,7 @@ func Fetch(options Options) (result Result, returnErr error) {
 	}
 	scannedPlatforms := map[string]bool{}
 	scannedGames := 0
-	result.PlatformCount, result.GameBundleCount, err = streamCatalogGames(dataRoot, options.Platform, scanStage, progress, func(game catalogGame) error {
+	result.PlatformCount, result.GameBundleCount, err = streamCatalogGames(cmp.Or(options.CatalogRoot, dataRoot), options.Platform, scanStage, progress, func(game catalogGame) error {
 		scannedPlatforms[game.Platform] = true
 		scannedGames++
 		if err := downloader.Err(); err != nil {
@@ -219,6 +227,7 @@ func Fetch(options Options) (result Result, returnErr error) {
 		sortAssetCandidates(gameCandidates)
 		result.CandidateCount += len(gameCandidates)
 
+		checkedSchema := false
 		seenDownloads := map[string]string{}
 		for _, candidate := range gameCandidates {
 			candidate.URL = sourceurl.StripSecrets(candidate.URL)
@@ -263,11 +272,17 @@ func Fetch(options Options) (result Result, returnErr error) {
 				seenDownloads[dedupeKey] = candidate.Target
 			}
 			if planWriter != nil {
-				if err := planWriter.Write(candidate); err != nil {
+				if err := planWriter.Write(candidate, options.ReportRow); err != nil {
 					return err
 				}
 			}
 			if downloader != nil {
+				if !checkedSchema {
+					if err := catalogschema.CheckCard(game.Path); err != nil {
+						return err
+					}
+					checkedSchema = true
+				}
 				candidate.DownloadURL = urlSigner(candidate.URL)
 				if err := downloader.Enqueue(candidate); err != nil {
 					return err
@@ -554,13 +569,16 @@ func openAssetPlanWriter(path, format, dataRoot, source string) (*assetPlanWrite
 	return plan, nil
 }
 
-func (plan *assetPlanWriter) Write(item assetCandidate) error {
-	if plan == nil {
-		return nil
+func (plan *assetPlanWriter) Write(item assetCandidate, reportRow func(map[string]string) error) error {
+	row := assetCandidateRow(plan.dataRoot, plan.source, item)
+	if reportRow != nil {
+		if err := reportRow(row); err != nil {
+			return err
+		}
 	}
 	switch plan.format {
 	case "aria2":
-		relativeTarget := relativePlanPath(plan.dataRoot, item.Target)
+		relativeTarget := row["target"]
 		if _, err := fmt.Fprintf(plan.writer, "%s\n", item.URL); err != nil {
 			return err
 		}
@@ -571,7 +589,6 @@ func (plan *assetPlanWriter) Write(item assetCandidate) error {
 			return err
 		}
 	case "jsonl":
-		row := assetCandidateRow(plan.dataRoot, plan.source, item)
 		if err := plan.encoder.Encode(row); err != nil {
 			return err
 		}
@@ -619,6 +636,7 @@ func (plan *assetPlanWriter) Abort() {
 }
 
 type assetManifestWriter struct {
+	reportRow func(map[string]string) error
 	transfers *taskprogress.Transfers
 	path      string
 	tmpPath   string
@@ -677,6 +695,11 @@ func (manifest *assetManifestWriter) Write(item assetCandidate, status, duplicat
 		addPlanField(row, "duplicate_of", relativePlanPath(manifest.dataRoot, duplicateOf))
 	}
 	addPlanField(row, "error", errorText)
+	if manifest.reportRow != nil {
+		if err := manifest.reportRow(row); err != nil {
+			return err
+		}
+	}
 	if err := manifest.encoder.Encode(row); err != nil {
 		return err
 	}

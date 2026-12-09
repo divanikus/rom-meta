@@ -131,6 +131,24 @@ func TestFoldBatchAppliesBothPlatformsInOneRequest(t *testing.T) {
 	if w.Code != 200 || r["result"].(map[string]any)["applied"] != float64(2) || len(r["next_plan"].(map[string]any)["groups"].([]any)) != 0 {
 		t.Fatal(w.Body.String())
 	}
+	var response struct {
+		Result foldBatchResult `json:"result"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	result := response.Result
+	if result.OperationID == "" || len(result.Published) != 2 {
+		t.Fatal(w.Body.String())
+	}
+	for i, saved := range result.Published {
+		if saved.Platform != plan.Platforms[i] || saved.OperationID != result.OperationID || saved.TransactionID == "" || saved.Applied != 1 {
+			t.Fatalf("missing published scope: %+v", result)
+		}
+	}
+	if result.Published[0].TransactionID == result.Published[1].TransactionID {
+		t.Fatal("each platform must have its own transaction")
+	}
 }
 func TestFoldBatchRejectsMixedAndDuplicateScope(t *testing.T) {
 	_, h := batchFoldFixture(t)
@@ -144,5 +162,46 @@ func TestFoldBatchRejectsMixedAndDuplicateScope(t *testing.T) {
 		if w.Code != 400 {
 			t.Fatal(w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestFoldBatchReportsPublishedScopeOnConflict(t *testing.T) {
+	root, h := batchFoldFixture(t)
+	plan := buildFoldBatch(t, h)
+	// The selected members still match their previews. A new, unselected
+	// companion only becomes visible during the staged second-platform fold.
+	card := plan.Groups[1].Group.Merge[0].Folder
+	dir := filepath.Join(root, "platforms", "Other", "Companion")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	release := map[string]string{"One": "Orbit (USA)", "Two": "Orbit (Japan)"}[card]
+	body := "title: Companion\nreleases:\n  Bonus: {}\ndisc_sets:\n  Set:\n    discs:\n      - number: 1\n        preferred: Bonus\n      - number: 2\n        card: " + card + "\n        preferred: " + release + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	req := foldApplyRequest{Plan: plan.ID, Decisions: []catalogfold.Decision{{ID: 0, Revision: 1, Action: "merge"}, {ID: 1, Revision: 1, Action: "merge"}}}
+	w, _ := catalogCall(t, h, "/api/catalog/fold-apply", req)
+	var response struct {
+		Consumed bool            `json:"consumed"`
+		Result   foldBatchResult `json:"result"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	result := response.Result
+	if w.Code != 409 || !response.Consumed || result.Applied != 1 || len(result.Published) != 1 ||
+		result.Published[0].Platform != "Console" || result.Published[0].TransactionID == "" ||
+		result.Published[0].OperationID != result.OperationID {
+		t.Fatal(w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "platforms", "Console", plan.Groups[0].Group.Merge[0].Folder)); !os.IsNotExist(err) {
+		t.Fatal("first platform did not commit", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "platforms", "Other", card, "game.yaml")); err != nil {
+		t.Fatal("second platform changed", err)
+	}
+	if again, _ := catalogCall(t, h, "/api/catalog/fold-apply", req); again.Code != 409 {
+		t.Fatal("consumed plan was replayed")
 	}
 }

@@ -1728,17 +1728,17 @@
       const title = preview?.fields?.title?.value || game.title || game.folder;
       if (state.exportMode) {
         const cover = preview?.media?.cover;
-        const status = game.previewRevision !== state.previewRevision ? "Loading preview…" : game.previewError ? game.previewError : !preview?.fields?.description ? "No description" : "";
+        const status = preview?.addon_for ? "Add-on · inventory only" : game.previewRevision !== state.previewRevision ? "Loading preview…" : game.previewError ? game.previewError : !preview?.fields?.description ? "No description" : "";
         return '<button class="game-item' + active + '" type="button" data-game="' + escapeAttr(game.folder) + '">' +
           (cover ? '<img class="list-cover" src="/media?path=' + encodeURIComponent(cover.source_path) + '" alt="" loading="lazy">' : '') +
           '<span class="primary">' + escapeHTML(title) + '</span><span class="secondary">' + escapeHTML(preview ? (preview.release || 'Game-level selection') : (game.default_release || game.folder)) + '</span>' +
           '<span class="chips">' + (status ? '<span class="chip warn">' + escapeHTML(status) + '</span>' : '') + (preview && !cover && state.exportSettings.media !== "none" ? '<span class="chip warn">No cover</span>' : '') + '</span></button>';
       }
-      const status = metadataStatusChip(game);
+      const status = (game.addon_for ? '<span class="chip">Add-on</span>' : "") + metadataStatusChip(game);
       const media = game.source_media_url_count > 0 ? '<span class="chip">' + formatNumber(game.source_media_url_count) + ' media URLs</span>' : "";
       return '<button class="game-item' + active + missing + '" type="button" data-game="' + escapeAttr(game.folder) + '">' +
         '<span class="primary">' + escapeHTML(title) + '</span>' +
-        '<span class="secondary">' + escapeHTML(game.default_release || game.folder) + '</span>' +
+        '<span class="secondary">' + escapeHTML([game.default_edition,game.default_release].filter(Boolean).join(" / ") || game.folder) + '</span>' +
         '<span class="chips">' + status + (game.summary_loaded ? '<span class="chip">' + formatNumber(game.release_count) + ' releases</span>' : '') + media + '</span>' +
         '</button>';
     }
@@ -1775,6 +1775,12 @@
       if (!append) state.fingerprints = null;
       state.fingerprintLoading = true; state.fingerprintError = ""; renderDetails();
       const params = new URLSearchParams({platform,game:folder,offset:String(offset),limit:"100"});
+      if (state.fingerprintEdition.startsWith("[")) {
+        const [edition, release] = JSON.parse(state.fingerprintEdition);
+        params.set("edition", edition);
+        params.set("release", release);
+      }
+      if (state.fingerprintEdition.startsWith("disc:")) params.set("disc", state.fingerprintEdition.slice(5));
       if (state.fingerprintEdition.startsWith("release:")) params.set("release",state.fingerprintEdition.slice(8));
       if (state.fingerprintEdition.startsWith("variant:")) params.set("variant",state.fingerprintEdition.slice(8));
       if (state.fingerprintQuery) params.set("q",state.fingerprintQuery);
@@ -1794,10 +1800,28 @@
       return (size/1024**index).toLocaleString(undefined,{maximumFractionDigits:2}) + " " + units[index];
     }
 
+    function renderDiscSets(sets) {
+      if (!sets?.length) return "";
+      const editions = sets.map(set => '<details class="fingerprint-item"><summary>' + escapeHTML(set.name) +
+        ' · ' + set.discs.length + ' discs</summary><ul>' + set.discs.map(slot =>
+        '<li>Disc ' + slot.number + (slot.label ? ' (' + escapeHTML(slot.label) + ')' : '') +
+        (slot.role ? ' · ' + escapeHTML(slot.role) : '') + (set.boot === slot.number ? ' · Boot' : '') +
+        ' · ' + escapeHTML([slot.card, slot.preferred].filter(Boolean).join(" / ")) +
+        (slot.alternatives?.length ? '<ul>' + slot.alternatives.map(dump =>
+          '<li>Alternate dump · ' + escapeHTML(dump) + '</li>').join("") + '</ul>' : '') +
+        '</li>').join("") + '</ul></details>').join("");
+      return '<section class="section"><h3>Playable editions · ' + sets.length + '</h3>' + editions + '</section>';
+    }
+
     function renderFingerprintSection(game) {
       const releases = game.releases || [], variants = game.variants || [];
       const options = ['<option value="">All releases and variants</option>'];
-      for (const release of releases) options.push('<option value="release:' + escapeAttr(release.name) + '"' + (state.fingerprintEdition === 'release:' + release.name ? ' selected' : '') + '>' + escapeHTML(release.name) + '</option>');
+      for (const release of releases) {
+        const key = release.edition ? JSON.stringify([release.edition, release.name]) : "release:" + release.name;
+        const label = [release.edition, release.name].filter(Boolean).join(" / ");
+        options.push('<option value="' + escapeAttr(key) + '"' + (state.fingerprintEdition === key ? ' selected' : '') + '>' + escapeHTML(label) + '</option>');
+      }
+      for (const disc of game.discs || []) options.push('<option value="disc:' + escapeAttr(disc) + '"' + (state.fingerprintEdition === 'disc:' + disc ? ' selected' : '') + '>Disc · ' + escapeHTML(disc) + '</option>');
       for (const variant of variants) options.push('<option value="variant:' + escapeAttr(variant.name) + '"' + (state.fingerprintEdition === 'variant:' + variant.name ? ' selected' : '') + '>' + escapeHTML(variantLabel(variant,variants)) + '</option>');
       const variantRows = variants.map((variant) => '<div class="release-item"><span class="primary">' + escapeHTML(variantLabel(variant,variants)) + '</span><span class="secondary">' + escapeHTML(variant.based_on ? 'Based on: ' + variant.based_on : 'Game-level variant') + '</span></div>').join("");
       const register = '<details class="raw-details"><summary>' + releases.length + ' releases · ' + variants.length + ' variants</summary><div class="edition-register">' + renderReleases(releases) + (variantRows ? '<section class="section"><h3>Variants</h3>' + variantRows + '</section>' : '') + '</div></details>';
@@ -1805,10 +1829,10 @@
       const data = state.fingerprints, records = data?.fingerprints || [];
       const rows = records.map((record) => {
         const variant = variants.find((item) => item.name === record.variant);
-        const edition = record.variant ? variantLabel(variant || {name:record.variant},variants) : record.release || "Game-level record";
+        const edition = record.variant ? variantLabel(variant || {name:record.variant},variants) : record.disc ? "Disc · " + record.disc : [record.edition, record.release].filter(Boolean).join(" / ") || "Game-level record";
         const hashes = [["CRC32",record.crc32],["MD5",record.md5],["SHA-1",record.sha1],["SHA-256",record.sha256]].filter(([,value]) => value);
         const fields = [...(record.size > 0 ? [["Bytes",String(record.size)]] : []),...(record.format ? [["Format",record.format]] : []),...(record.payload_kind ? [["Payload kind",record.payload_kind]] : []),...(record.variant ? [["Variant ID",record.variant]] : []),...hashes];
-        return '<details class="fingerprint-item"><summary><span class="primary">' + escapeHTML(record.name || "Unnamed file") + '</span><span class="secondary">' + escapeHTML(edition) + '</span><span class="secondary">' + escapeHTML(fingerprintSize(record.size)) + ' · ' + (hashes.length ? hashes.length + (hashes.length === 1 ? ' recorded hash' : ' recorded hashes') : 'No hashes recorded') + '</span></summary><dl class="fingerprint-hashes">' + fields.map(([key,value]) => '<dt>' + escapeHTML(key) + '</dt><dd><code>' + escapeHTML(value) + '</code></dd>').join("") + '</dl></details>';
+        return '<details class="fingerprint-item"><summary><span class="primary">' + escapeHTML(record.name || "Unnamed file") + '</span><span class="secondary">' + escapeHTML(edition) + '</span><span class="secondary">' + escapeHTML(fingerprintSize(record.size)) + ' · ' + (hashes.length ? hashes.length + (hashes.length === 1 ? ' recorded hash' : ' recorded hashes') : record.filename_hint ? 'Filename hint · unverified' : 'No hashes recorded') + '</span></summary><dl class="fingerprint-hashes">' + fields.map(([key,value]) => '<dt>' + escapeHTML(key) + '</dt><dd><code>' + escapeHTML(value) + '</code></dd>').join("") + '</dl></details>';
       }).join("");
       const status = state.fingerprintError ? '<div class="error">' + escapeHTML(state.fingerprintError) + '</div><button class="tab-button" type="button" data-fingerprint-retry>Retry fingerprints</button>' : !data ? '<div class="loading">Reading registered fingerprints…</div>' : !records.length ? '<div class="empty">' + (data?.registered_total ? 'No fingerprints match this filter.' : 'No fingerprints registered for this game.') + '</div>' : '';
       return '<section class="section"><h3>Releases & fingerprints</h3><p class="secondary">Read-only register of releases, files and hashes; no ROM scan is performed.</p>' + (typeof catalogEditorActive==="function"&&catalogEditorActive()?'<p class="secondary">Release definitions can be changed in Raw. Referenced releases cannot be removed. Fingerprints are registered through import and are not editable here.</p>':'') + register + filter + status + '<div class="fingerprint-list">' + rows + '</div>' + (data ? '<div class="secondary">Showing ' + records.length + ' of ' + data.total + ' matching records · ' + data.registered_total + ' registered</div>' : '') + (data && records.length < data.total ? '<button class="tab-button" type="button" data-fingerprint-more' + (state.fingerprintLoading ? ' disabled' : '') + '>' + (state.fingerprintLoading ? 'Loading…' : 'Show more fingerprints') + '</button>' : '') + '</section>';
@@ -1852,7 +1876,7 @@
       const sections = [["preview","Overview"],["files","Releases & fingerprints"],["raw","Raw"]];
       const tabs = '<nav class="card-tabs" aria-label="Card sections">' + sections.map(([id,label]) => '<button type="button" class="tab-button' + (state.detailTab === id ? ' active' : '') + '" data-detail-tab="' + id + '" aria-pressed="' + (state.detailTab === id) + '">' + escapeHTML(label) + '</button>').join("") + '</nav>';
       let content;
-      if (state.detailTab === "files") content = typeof catalogEditorActive==="function" && catalogEditorActive() ? catalogRenderRegister() : renderFingerprintSection(stored.game);
+      if (state.detailTab === "files") content = typeof catalogEditorActive==="function" && catalogEditorActive() ? catalogRenderRegister() : renderDiscSets(stored.disc_sets) + renderFingerprintSection(stored.game);
       else if (state.exportMode && !ready) content = '<div class="' + (state.detailPreviewError ? 'error' : 'loading') + '">' + escapeHTML(state.detailPreviewError || 'Selecting export metadata…') + '</div>';
       else if (state.detailTab === "raw") {
         content = !state.exportMode && typeof catalogEditorActive==="function" && catalogEditorActive() ? catalogRenderRaw() : state.exportMode ? renderExportRaw() + renderExportProvenance(response) : '<section class="section"><h3>Stored catalog YAML</h3><pre class="export-xml">' + escapeHTML(stored.catalog_yaml || '') + '</pre></section>';
@@ -1902,7 +1926,13 @@
       const chosen = response.export_preview?.fields?.description;
       const descriptionMeta = chosen ? '<div class="description-choice chips">' + chips([sourceLabel(chosen.source || "catalog"), chosen.language?.toUpperCase(), chosen.from_variant ? "Variant: " + variantLabel((game.variants || []).find((item) => item.name === chosen.from_variant) || {name:chosen.from_variant},game.variants || []) : chosen.from_release ? "Release: " + chosen.from_release : ""].filter(Boolean), '') + '</div>' : profile.source ? '<div class="description-choice chips">' + chips([sourceLabel(profile.source),profile.description_language?.toUpperCase()].filter(Boolean), '') + '</div>' : '';
       const viewFact=(key,label,value)=>typeof catalogInlineField==="function"?catalogInlineField(key,label,value):fact(label,value);
-      const factRows = [viewFact("release_date","Release date",profile.release_date),viewFact("developer","Developer",profile.developer),viewFact("publisher","Publisher",profile.publisher),viewFact("genres","Genres",listText(profile.genres)),fact("Themes",listText(profile.themes)),viewFact("players","Players",profile.players),fact("Rating",ratingText(profile)),fact("Collections",listText(profile.collections)),fact("Franchises",listText(profile.franchises)),fact(state.exportMode ? "Metadata release" : "Default release",state.exportMode ? response.export_preview?.release : game.default_release)].filter(Boolean).join("");
+      const parent = game.addon_for;
+      const linked = parent && state.games.some(item => item.folder === parent);
+      const extras = state.games.filter(item => item.addon_for === game.folder).map(item => item.folder);
+      const linkFacts = parent
+        ? fact("Add-on for", parent + (linked ? "" : " (parent unavailable)")) + fact("Export", "Inventory only")
+        : fact("Add-ons", extras.join(", "));
+      const factRows = [linkFacts,viewFact("release_date","Release date",profile.release_date),viewFact("developer","Developer",profile.developer),viewFact("publisher","Publisher",profile.publisher),viewFact("genres","Genres",listText(profile.genres)),fact("Themes",listText(profile.themes)),viewFact("players","Players",profile.players),fact("Rating",ratingText(profile)),fact("Collections",listText(profile.collections)),fact("Franchises",listText(profile.franchises)),fact(state.exportMode ? "Metadata release" : "Default release",state.exportMode ? [response.export_preview?.edition,response.export_preview?.release].filter(Boolean).join(" / ") : [game.default_edition,game.default_release].filter(Boolean).join(" / "))].filter(Boolean).join("");
       const aliases = state.exportMode ? "" : typeof catalogInlineField==="function"&&catalogInlineAvailable()?catalogInlineField("alternate_titles","Alternate titles",(profile.alternate_titles||[]).map(v=>v.title).join(", "),renderTitleVariants(profile.alternate_titles||[],[],false))+catalogInlineField("aliases","Library aliases",listText(game.aliases)):renderTitleVariants(profile.alternate_titles || [], game.aliases || []);
       const overview=typeof catalogInlineField==="function"&&catalogInlineAvailable()?catalogInlineField("description","Description",profile.description,description):'<h3>Overview</h3>'+descriptionMeta+description;
       return '<section class="game-overview"><div class="profile-layout">' +
@@ -2036,7 +2066,7 @@
           .concat(release.tags || [])
           .filter(Boolean)
           .join(" / ");
-        return '<div class="release-item"><div class="primary">' + escapeHTML(release.name || "") + '</div>' +
+        return '<div class="release-item"><div class="primary">' + escapeHTML([release.edition, release.name].filter(Boolean).join(" / ")) + '</div>' +
           (release.title ? '<div class="secondary">' + escapeHTML(release.title) + '</div>' : '') +
           (meta ? '<div class="chips">' + chips(meta.split(" / "), '') + '</div>' : '') +
           '</div>';

@@ -1,5 +1,9 @@
 # Portable Metadata
 
+This guide describes the legacy v1 layout. New platforms use
+[schema 2](catalog-v2.md), with editions, releases and discs. Existing
+platforms keep their schema when refreshed.
+
 ## Purpose
 
 A portable catalog records platforms, games, releases, regional titles, media and
@@ -129,7 +133,7 @@ one library game. Explicit release `aliases` can record reviewed complete local
 filenames without changing DAT keys, authority or fingerprints. They provide
 name binding only; [collisions stay unresolved](catalog-api.md#explicit-release-names). Confirmed demos/betas/prototypes stay with their game.
 Reviewed same-game expanded editions may also share the card while retaining
-their own provider identities and media (ADR 0100). Independent games, separate
+their own provider identities and media. Independent games, separate
 supplements and compilations with different contents remain separate. Grouping
 is a curation decision; changed features or provider IDs alone do not establish
 different games. Regional names such as `Contra`, `Gryzor`, and `Probotector` can
@@ -199,7 +203,7 @@ same game bundle. Omit it when only the original game is known; the containing
 bundle supplies the game relationship and ordinary game metadata selection.
 Patch version and exact original revision are not prerequisites. Runtime
 validation, recognition and inherited export metadata are described
-in [prepared variants](catalog-variants.md). See ADR 0040 for the model rules.
+in [prepared variants](catalog-variants.md).
 
 Manual fold corrections live beside the game they correct:
 
@@ -250,7 +254,7 @@ media/gameplay-video.usa.emumovies.mp4
 media/box-front.usa.openvgdb.jpg
 ```
 
-Initial media type names should stay small and predictable. Image media may use `.png`, `.jpg`, `.jpeg`, or `.webp`; examples use `.png` unless a source download naturally provides another extension.
+Initial media type names should stay small and predictable. Image media may use `.png`, `.jpg`, `.jpeg`, or `.webp`. Source-tagged artwork may also retain a provider's `.gif` extension, such as `banner.usa.emumovies.gif`. The usual source policy checks apply. Examples use `.png` unless a source download naturally provides another extension.
 
 - `box-front.<image>`
 - `box-back.<image>`
@@ -533,6 +537,60 @@ bindings live under `bindings/romsets/mame/<snapshot>/`. Bindings distinguish
 physical `platform: Arcade` from logical `family`. Provider-specific aliases and
 future exports must preserve that distinction. See [the workflow](arcade-import.md)
 for the shared physical layout.
+
+## Multi-disc editions
+
+Optional `disc_sets` records group exact keys from `releases` into playable sets.
+Keep DAT releases and fingerprints as the original dump records. Each set
+declares ordered, contiguous disc slots, beginning at 0 or 1. A slot has one
+preferred release and may include alternate dumps of that same disc.
+
+```yaml
+disc_sets:
+  Example (USA):
+    discs:
+    - number: 0
+      preferred: Example (USA) (Disc 0)
+    - number: 1
+      preferred: Example (USA) (Disc 1)
+      alternatives:
+      - Example (USA) (Disc 1) (Alternate)
+```
+
+The browser lists playable editions separately from the release and fingerprint
+register. Catalog lookup can bind a folder containing exactly one recognized
+member per slot. A unique explicit release alias can also identify a slot.
+When a verified package includes a disc catalogued on another card of the
+same platform, add `card: Companion Card Folder` to that slot and use its
+exact release key as `preferred`. Any alternatives in that slot come from the
+same companion card. The first slot belongs to the card declaring the set.
+The resulting folder gets metadata from that card, while the companion keeps
+its own release, authority and fingerprints. Binding remains name evidence.
+Fold makes a companion slot local when its exact release keys move to the
+retained card. A reference from a third card to an absorbed card holds the fold
+for review. The preview names the referencing declaration.
+
+### Inferred sets
+
+DAT import and `dat disc-sets` may add a declaration with an optional
+`inference` mapping. The current rule is `authority-disc-number-v1`.
+`source_revision` records the DAT version available to the planning operation
+(an empty value means it was unavailable). It describes the input context
+for inference, including catalog releases retained from earlier DATs.
+
+The [CLI workflow](cli-workflow.md#1-initialize-and-import-a-dat) supports
+optional `--history` on both commands. A recorded DAT import includes inferred
+sets in the same transaction as its releases. Backfill records each changed
+platform separately. Sharing `game.yaml` needs no local journal files.
+`declaration_sha256` identifies the generated key and YAML content other than
+the `inference` mapping. Keep each slot's original release key.
+
+Existing declarations are preserved. An unmarked declaration belongs to the
+owner. An edited declaration whose marker no longer matches also belongs to the
+owner. To take explicit ownership in the raw editor, remove the `inference`
+mapping. Refresh and backfill report overlaps or omitted members for review and
+keep the saved declaration, including alternatives, companion cards and custom
+fields. See [the import workflow](cli-workflow.md#1-initialize-and-import-a-dat).
 
 ## Source Edition Relationships
 

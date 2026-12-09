@@ -148,7 +148,7 @@ Usage:
   rom-meta gamelist import <gamelist.xml-or-pack.zip> --collection <name> --language <code> [options]
 
 Options:
-  --data-root <root>  Existing catalog (default: current directory).
+  --data-root <root>  Existing v1 or v2 catalog (default: current directory).
   --platform <name>   Catalog platform; defaults to provider.system.
   --collection <id>   Lowercase private source name: gamelist.<id>.
   --language <code>   Language of descriptions, separate from ROM languages.
@@ -162,6 +162,7 @@ Options:
   --apply             Write source candidates and referenced media.
 
 Names use complete release names/aliases or guarded legacy region notation.
+V2 associations report the edition and release. Media needs a unique release directory.
 --match-md5 first tries existing whole-file fingerprints; conflicts/variants need review.
 Unresolved entries remain in the report; no cards, releases or fingerprints are invented.
 Imported curation is private by default. Existing canonical fields and other sources survive.

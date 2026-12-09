@@ -14,20 +14,12 @@ func bindPayload(root string, index *catalogIndex, record *Record, profile Profi
 }
 
 func bindObservedPayload(root string, index *catalogIndex, record *Record, profile Profile, system string, h hashes, ext string, allowName bool) error {
-	var matches []fingerprint
-	seen := map[string]bool{}
-	for _, candidate := range index.BySize[h.size] {
-		if candidate.chd != (ext == ".chd") || !fingerprintMatches(candidate, h) {
-			continue
-		}
-		key := candidate.targetKey()
-		if !seen[key] {
-			matches = append(matches, candidate)
-			seen[key] = true
-		}
-	}
+	matches := directPayloadMatches(index, h, ext)
 	switch len(matches) {
 	case 0:
+		if nativeSuggestions(root, index, record) {
+			return nil
+		}
 		if !allowName {
 			record.Reason = "no exact payload fingerprint in this platform catalog"
 			return nil
@@ -48,6 +40,22 @@ func bindObservedPayload(root string, index *catalogIndex, record *Record, profi
 		sort.Strings(record.Candidates)
 	}
 	return nil
+}
+
+func directPayloadMatches(index *catalogIndex, h hashes, ext string) []fingerprint {
+	var matches []fingerprint
+	seen := map[string]bool{}
+	for _, candidate := range index.BySize[h.size] {
+		if candidate.chd != (ext == ".chd") || !fingerprintMatches(candidate, h) {
+			continue
+		}
+		key := candidate.targetKey()
+		if !seen[key] {
+			matches = append(matches, candidate)
+			seen[key] = true
+		}
+	}
+	return matches
 }
 
 func observePlaylist(options Options, romRoot, path string) (ExportInput, error) {
@@ -138,13 +146,21 @@ func (r *ExportResolver) resolvePlaylist(input ExportInput, profile Profile) (Re
 	record.Size, record.SHA1 = input.Proof.Size, input.Proof.SHA1
 	record.LaunchFile = filepath.ToSlash(filepath.Join(input.ROM, filepath.Base(input.ROM)))
 	hold := func(reason string) (Record, error) { record.Reason = reason; return record, nil }
+	if holdAddon(r.index, &record) {
+		return record, nil
+	}
 	var first *Record
 	allHashes := true
 	parts := make([]Record, 0, len(input.Parts))
 	for _, observed := range input.Parts {
-		part, err := r.resolve(observed, profile)
+		part, err := r.resolveInput(observed, profile)
 		if err != nil {
 			return record, err
+		}
+		if part.Status == "unsupported" {
+			record.HashRequired = nil
+			record.AddonFor, record.Addon, record.Candidates = part.AddonFor, part.Addon, part.Candidates
+			return hold("Playlist member " + observed.ROM + ": " + part.Reason)
 		}
 		parts = append(parts, part)
 		record.HashRequired = append(record.HashRequired, part.HashRequired...)
@@ -152,6 +168,9 @@ func (r *ExportResolver) resolvePlaylist(input ExportInput, profile Profile) (Re
 	if len(record.HashRequired) > 0 {
 		record.Status, record.Reason = "unmatched", "playlist CHD members require full-file hashes"
 		return record, nil
+	}
+	if ok, err := r.bindNativePlaylist(input, &record, profile, parts); ok || err != nil {
+		return record, err
 	}
 	for i, observed := range input.Parts {
 		part := parts[i]
@@ -162,7 +181,7 @@ func (r *ExportResolver) resolvePlaylist(input ExportInput, profile Profile) (Re
 		if first == nil {
 			copy := part
 			first = &copy
-		} else if first.Game != part.Game || (first.Variant == "") != (part.Variant == "") || !sameVariantEdition(*first, part) {
+		} else if first.Game != part.Game || first.Edition != part.Edition || (first.Variant == "") != (part.Variant == "") || !sameVariantEdition(*first, part) {
 			return hold("playlist mixes catalog games")
 		}
 		if first != nil && (observedOpticalEdition(*first) || observedOpticalEdition(part)) {
@@ -181,6 +200,7 @@ func (r *ExportResolver) resolvePlaylist(input ExportInput, profile Profile) (Re
 		}
 		record.Playlist = append(record.Playlist, member)
 	}
+	record.Edition = first.Edition
 	record.GameTitle = first.GameTitle
 	record.Status, record.Game, record.MetadataRelease = "matched", first.Game, first.MetadataRelease
 	record.Variant, record.VariantInfo = first.Variant, first.VariantInfo

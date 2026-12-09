@@ -38,17 +38,27 @@ func checkNewGames(o options, es []entry) error {
 	}
 	return nil
 }
-func newGameFiles(key string, e entry) (*catalogyaml.Document, *catalogyaml.Document, map[string]*copyFile, error) {
+func newGameFiles(key string, e entry, schema int) (*catalogyaml.Document, *catalogyaml.Document, map[string]*copyFile, error) {
 	source := map[string]any{"name": "reviewed-original-game", "relationship_scope": "game", "edition_precision": "unspecified", "patched_input_asserted": false}
 	raw, err := yaml.Marshal(map[string]any{"title": e.NewGame.Title, "default_release": e.Game, "releases": map[string]any{e.Game: map[string]any{"title": e.NewGame.Title, "source": source}}, "provenance": map[string]any{"original_game_review": e.Evidence.Links}})
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if schema == 2 {
+		raw, err = yaml.Marshal(map[string]any{"schema_version": 2, "title": e.NewGame.Title, "editions": map[string]any{}, "provenance": map[string]any{"original_game_review": e.Evidence.Links}})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	g, err := catalogyaml.Parse(raw)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	f, err := catalogyaml.Parse([]byte("items: []\n"))
+	fp := "items: []\n"
+	if schema == 2 {
+		fp = "schema_version: 2\n" + fp
+	}
+	f, err := catalogyaml.Parse([]byte(fp))
 	if err != nil {
 		return nil, nil, nil, err
 	}

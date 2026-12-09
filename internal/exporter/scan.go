@@ -22,6 +22,13 @@ import (
 const maxPayload = 512 << 20
 
 type game struct {
+	native         bool
+	edition        string
+	owners         map[string]string
+	discOwners     map[string]string
+	discRegions    []string
+	displayDefault *game
+	deferDefault   bool
 	media          *mediaInventory
 	context        context.Context
 	mediaStyles    map[string]mediaStyle
@@ -31,6 +38,7 @@ type game struct {
 	documentDigest string
 }
 type fingerprint struct {
+	edition                string
 	chd                    bool
 	game                   *game
 	release, variant       string

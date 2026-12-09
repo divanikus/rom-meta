@@ -1,7 +1,7 @@
 
 // Editing is a mode: all inputs for the selected record appear together.
 // A card revision covers every target; one Save commits all its drafts atomically.
-const catalogInline={mode:false,dirty:false,saving:false,loading:false,version:0,card:null,savedCard:null,baseRevision:"",raw:null,platform:"",folder:"",target:{kind:"library",match:-1},edits:new Map(),invalid:new Map(),extra:new Set(),preferredSource:"",message:"",error:"",nameMode:"",nameDraft:""};
+const catalogInline={mode:false,history:false,dirty:false,saving:false,loading:false,version:0,card:null,savedCard:null,baseRevision:"",raw:null,platform:"",folder:"",target:{kind:"library",match:-1},edits:new Map(),invalid:new Map(),extra:new Set(),preferredSource:"",message:"",error:"",nameMode:"",nameDraft:""};
 const catalogRecordLabels={title:"Title",release_date:"Release date",developer:"Developer",publisher:"Publisher",genres:"Genres",players:"Players",max_players:"Maximum players",themes:"Themes",collections:"Collections",franchises:"Franchises",rating:"Rating",aliases:"Library aliases",alternate_titles:"Alternate titles",description:"Shared description",descriptions:"Descriptions"};
 const catalogRecordLists=new Set(["aliases","alternate_titles","genres","themes","collections","franchises","platforms"]);
 function catalogInlineAvailable(){return catalogUI.enabled&&!state.exportMode&&state.view==="browse";}
@@ -31,12 +31,20 @@ function catalogEditorTargets(){
  for(const source of sources){
   const records=(f.card.records||[]).filter(r=>r.target.source===source.id&&r.target.match>=0);
   for(const r of records)result.push({target:r.target,label:source.name+" · "+(r.fields.release||(r.target.release_index==null?"whole game":r.label))});
+  if(f.card.schema_version===2){
+   const owners=[{},...(f.card.records||[]).filter(r=>r.target.kind==="metadata").map(r=>({edition:r.target.edition,...(r.target.release?{release:r.target.release}:{})}))];
+   for(const owner of owners){
+    if(records.some(r=>r.target.edition===owner.edition&&r.target.release===owner.release&&!r.fields.targets))continue;
+    result.push({target:{kind:"manual",source:source.id,match:-1,...owner},label:source.name+" · new record"});
+   }
+   continue;
+  }
   const scopes=["",...(f.card.releases||[])].filter(scope=>!records.some(r=>r.target.release_index==null&&(r.fields.release||"")===scope));
   if(scopes.length)result.push({target:{kind:"manual",source:source.id,match:-1,scope:scopes[0]},label:source.name+(records.length?" · new release record":" · whole game")});
  }
  for(const r of f.card?.records||[]){
   if(sources.some(s=>s.id===r.target.source)&&(r.target.match>=0||!Object.keys(r.fields).length))continue;
-  result.push({target:r.target,label:sourceLabel(r.target.source)+" · "+r.label});
+  result.push({target:r.target,label:r.target.kind==="metadata"?r.label:sourceLabel(r.target.source)+" · "+r.label});
  }
  // Keep the current scope visible even before its first field is changed.
  if(f.target.kind==="manual"&&!result.some(r=>catalogTargetKey(r.target)===catalogTargetKey(f.target)))result.push({target:f.target,label:(sources.find(s=>s.id===f.target.source)?.name||sourceLabel(f.target.source))+" · "+(f.target.scope||"whole game")+" · new record"});
@@ -46,7 +54,7 @@ function catalogEditorTargets(){
 }
 function catalogScopeExists(scope){return (catalogInline.card?.records||[]).some(r=>r.target.source===catalogInline.target.source&&r.target.match>=0&&r.target.release_index==null&&!r.fields.releases&&(r.fields.release||"")===scope);}
 function catalogEditorSources(){
- const f=catalogInline,ids=new Set([...(f.card?.registry?.sources||[]).map(s=>s.id),...(f.card?.records||[]).map(r=>r.target.source)]);
+ const f=catalogInline,ids=new Set([...(f.card?.registry?.sources||[]).map(s=>s.id),...(f.card?.records||[]).map(r=>r.target.source).filter(Boolean)]);
  return [{id:"",name:"Card fields"},...Array.from(ids,id=>({id,name:f.card.registry?.sources?.find(s=>s.id===id)?.name||sourceLabel(id)}))];
 }
 function catalogSelectSource(id){
@@ -59,6 +67,7 @@ function catalogSelectSource(id){
 function catalogEditorTargetLabel(entry){
  const record=catalogInline.card?.records?.find(r=>catalogTargetKey(r.target)===catalogTargetKey(entry.target)),t=entry.target;
  if(t.kind==="library")return "Card fields";
+ if(t.edition)return record?.label||[t.edition,t.release,"New record"].filter(Boolean).join(" / ");
  if(t.match===-1&&t.kind==="source")return "Service details";
  return record?.fields.release||t.scope||(t.kind==="manual"?"New whole-game entry":"Game details"+(t.match>0?" "+(t.match+1):""));
 }
@@ -73,9 +82,10 @@ function catalogInlineBanner(){
  (!raw&&!register?'<nav class="catalog-source-tabs" aria-label="Edit source">'+catalogEditorSources().map(s=>'<button type="button" class="tab-button'+((f.target.source||"")===s.id?' active':'')+'" data-editor-source="'+escapeAttr(s.id)+'" aria-pressed="'+((f.target.source||"")===s.id)+'"'+disabled+'>'+cEscape(s.name)+'</button>').join("")+'<button class="tab-button" id="catalog-new-source" aria-label="Add named variant"'+disabled+'>+ My variant</button></nav>'+
  ((targets.length>1||source||f.target.kind==="manual")?'<div class="catalog-record-choice">'+
  (targets.length>1?'<label>Entry<select id="catalog-editor-target"'+disabled+'>'+targets.map(r=>'<option value="'+escapeAttr(catalogTargetKey(r.target))+'" '+(catalogTargetKey(r.target)===key?'selected':'')+'>'+cEscape(catalogEditorTargetLabel(r))+(f.edits.has(catalogTargetKey(r.target))?' · edited':'')+'</option>').join("")+'</select></label>':"")+
- (f.target.kind==="manual"?'<label>Applies to<select id="catalog-editor-scope"'+disabled+'><option value="" '+(catalogScopeExists("")?'disabled':'')+'>Whole game</option>'+(f.card.releases||[]).map(r=>'<option value="'+escapeAttr(r)+'" '+(f.target.scope===r?'selected':'')+' '+(catalogScopeExists(r)?'disabled':'')+'>'+cEscape(r)+'</option>').join("")+'</select></label>':"")+
+ (f.target.kind==="manual"&&f.card.schema_version!==2?'<label>Applies to<select id="catalog-editor-scope"'+disabled+'><option value="" '+(catalogScopeExists("")?'disabled':'')+'>Whole game</option>'+(f.card.releases||[]).map(r=>'<option value="'+escapeAttr(r)+'" '+(f.target.scope===r?'selected':'')+' '+(catalogScopeExists(r)?'disabled':'')+'>'+cEscape(r)+'</option>').join("")+'</select></label>':"")+
  (source?'<button class="tab-button" id="catalog-rename-source"'+disabled+'>Rename</button>':"")+'</div>':""):"")+
  '<p class="catalog-edit-context">'+cEscape(hint)+'</p>'+
+ '<label class="catalog-card-history"><input type="checkbox" id="catalog-card-history"'+(f.history?' checked':'')+disabled+'>Record this card edit in local history · review storage before saving</label>'+
  (f.nameMode?'<div class="catalog-source-name"><label>Variant name<input id="catalog-source-name" maxlength="120" value="'+escapeAttr(f.nameDraft)+'"'+disabled+'></label><button class="tab-button" id="catalog-save-source-name"'+disabled+'>'+(f.nameMode==="rename"?"Save name":"Create variant")+'</button><button class="tab-button" id="catalog-cancel-source-name"'+disabled+'>Cancel</button></div>':"")+
  '<span id="catalog-editor-status" role="status">'+cEscape(f.error||f.message||(f.dirty?"Unsaved changes":""))+'</span></div>';
 }
@@ -84,7 +94,8 @@ function catalogEditorEdits(){
 }
 function catalogRenderRaw(){
  const f=catalogInline;
- return '<section class="section catalog-raw-editor"><div class="catalog-inline-actions"><h3>Card YAML</h3><button class="tab-button" id="catalog-validate-raw" '+(f.saving?'disabled':'')+'>Validate YAML</button></div><label class="sr-only" for="catalog-raw-yaml">Card YAML</label><textarea id="catalog-raw-yaml" aria-label="Card YAML" spellcheck="false" '+(f.saving?'disabled':'')+'>'+cEscape(f.raw??f.card?.yaml??"")+'</textarea></section>';
+ return '<section class="section catalog-raw-editor"><div class="catalog-inline-actions"><h3>Card YAML</h3><button class="tab-button" id="catalog-validate-raw" '+(f.saving?'disabled':'')+'>Validate YAML</button></div><label class="sr-only" for="catalog-raw-yaml">Card YAML</label><textarea id="catalog-raw-yaml" aria-label="Card YAML" spellcheck="false" '+(f.saving?'disabled':'')+'>'+cEscape(f.raw??f.card?.yaml??"")+'</textarea>'+
+ (f.card?.schema_version===2&&catalogRegister.loaded?'<h3>Fingerprints YAML</h3><textarea id="catalog-raw-fingerprints" aria-label="Fingerprints YAML" spellcheck="false" '+(f.saving?'disabled':'')+'>'+cEscape(catalogRegister.raw??catalogRegister.snapshot?.yaml??"")+'</textarea>':'')+'</section>';
 }
 async function catalogMaterializeDraft(){
  const f=catalogInline;if(f.saving)return false;
@@ -96,8 +107,8 @@ async function catalogMaterializeDraft(){
   if(f.dirty){
    catalogRegisterPreview(card,true);
    f.raw=card.yaml;f.card=card;f.edits=new Map();
-   if(f.target.kind==="manual")f.target=card.records?.find(r=>r.target.source===f.target.source&&r.target.match>=0&&r.target.release_index==null&&(r.fields.release||"")===(f.target.scope||""))?.target||f.target;
-   if(f.target.kind==="source"&&!card.records?.some(r=>catalogTargetKey(r.target)===catalogTargetKey(f.target)))f.target={kind:"library",match:-1};
+   if(f.target.kind==="manual")f.target=card.records?.find(r=>r.target.source===f.target.source&&r.target.edition===f.target.edition&&r.target.release===f.target.release&&!r.fields.targets&&r.target.match>=0&&r.target.release_index==null&&(r.fields.release||"")===(f.target.scope||""))?.target||f.target;
+   if(["source","metadata"].includes(f.target.kind)&&!card.records?.some(r=>catalogTargetKey(r.target)===catalogTargetKey(f.target)))f.target={kind:"library",match:-1};
   }
   f.message=catalogRegister.loaded?"Validation passed.":"YAML is valid.";return true;
  }catch(error){f.error=error.message;return false;}
@@ -105,7 +116,7 @@ async function catalogMaterializeDraft(){
 }
 async function catalogSwitchDetailTab(tab){
  if(!catalogEditorActive()||tab===state.detailTab)return true;
- if(tab==="files"&&!await catalogEnsureRegister())return false;
+ if((tab==="files"||tab==="raw"&&catalogInline.card?.schema_version===2)&&!await catalogEnsureRegister())return false;
  if(state.detailTab==="raw"||tab==="raw"||state.detailTab==="files")return catalogMaterializeDraft();
  return !catalogInline.saving;
 }
@@ -122,7 +133,7 @@ function catalogEditorControl(key,value,label= catalogRecordLabels[key]||key){
 }
 function catalogRenderEditor(response,coverHTML){
  const f=catalogInline;if(!f.card)return '<section class="game-overview">'+(f.loading?"":"<p>Reload this card to edit its fields.</p>")+'</section>';
- const fields=catalogTargetValues(),library=f.target.kind==="library",details=f.target.kind==="source"&&f.target.match===-1;
+ const fields=catalogTargetValues(),library=["library","metadata"].includes(f.target.kind),details=f.target.kind==="source"&&f.target.match===-1;
  const common=details?[]:["release_date","developer","publisher","genres",(!library&&Object.hasOwn(fields,"max_players")&&!Object.hasOwn(fields,"players")?"max_players":"players")];
  const metadata=common.map(k=>catalogEditorControl(k,fields[k])).join("");
  const descriptions=fields.descriptions&&!Array.isArray(fields.descriptions)?fields.descriptions:{},langs=Array.from(new Set([...Object.keys(descriptions),...f.extra])).sort();
@@ -188,7 +199,7 @@ function catalogLeaveInline(discard=false){
  const f=catalogInline;if(f.saving)return false;
  if(!discard&&(f.dirty||f.invalid.size)&&!window.confirm("Discard unsaved card changes?"))return false;
  catalogRegisterInstall(null,true);
- f.version++;f.mode=false;f.loading=false;f.dirty=false;f.edits=new Map();f.invalid=new Map();f.extra=new Set();f.card=null;f.savedCard=null;f.raw=null;f.baseRevision="";f.error="";f.message="";f.nameMode="";return true;
+ f.version++;f.mode=false;f.loading=false;f.history=false;f.dirty=false;f.edits=new Map();f.invalid=new Map();f.extra=new Set();f.card=null;f.savedCard=null;f.raw=null;f.baseRevision="";f.error="";f.message="";f.nameMode="";return true;
 }
 async function catalogEditCard(){
  if(!catalogInlineAvailable()||catalogUI.busy)return;
@@ -200,7 +211,7 @@ async function catalogStartInline(key){
  if(f.mode&&f.card&&catalogInlineCurrent()){if(key)document.querySelectorAll("[data-card-field]").forEach(e=>{if(e.dataset.cardField===key)e.focus?.();});return;}
  const platform=state.platform,folder=state.selectedFolder,version=++f.version,openRegister=!key&&state.detailTab==="files";
  catalogRegisterInstall(null,true);
- Object.assign(f,{mode:true,loading:true,platform,folder,error:"",message:""});state.detailTab="preview";catalogInlineRender();
+ Object.assign(f,{mode:true,history:false,loading:true,platform,folder,error:"",message:""});state.detailTab="preview";catalogInlineRender();
  try{
   const card=await fetchJSON("/api/catalog/edit?"+new URLSearchParams({platform,game:folder}));
   if(version!==f.version||platform!==state.platform||folder!==state.selectedFolder)return;
@@ -214,11 +225,32 @@ async function catalogStartInline(key){
  }catch(error){if(version===f.version)f.error=error.message;}
  finally{if(version===f.version){f.loading=false;catalogInlineRender();if(key)document.querySelectorAll("[data-card-field]").forEach(e=>{if(e.dataset.cardField===key)e.focus?.();});}}
 }
+function catalogConfirmCardHistory(card,folder){
+ const cost=card.history?.cost;
+ if(!cost)throw new Error("Storage estimate unavailable. The card was not saved.");
+ return window.confirm([
+  "Save changes to "+folder+" and record this edit in local history?",
+  "Previous card data will stay on this server until history is explicitly cleaned up.",
+  "",
+  "Changed data · "+operationBytes(cost.changed_bytes),
+  "New recovery data · "+operationBytes(cost.new_bytes),
+  "Reused data · "+operationBytes(cost.reused_bytes),
+  "Staging · "+operationBytes(cost.stage_bytes),
+  "Estimated peak space · "+operationBytes(cost.peak_bytes)
+ ].join("\n"));
+}
 async function catalogSaveInline(){
  const f=catalogInline;if(f.saving||!f.dirty||f.invalid.size||!catalogInlineCurrent())return;
  let saved=false;const platform=f.platform,folder=f.folder,target=f.target;f.saving=true;catalogUI.busy=true;f.error="";catalogInlineRender();
  try{
-  const response=await catalogPost("/api/catalog/edit",{platform,game:folder,revision:f.baseRevision||f.card.revision,edits:catalogEditorEdits(),...catalogRegisterPayload()});
+  const payload={platform,game:folder,revision:f.baseRevision||f.card.revision,edits:catalogEditorEdits(),...catalogRegisterPayload()};
+  if(f.history){
+   payload.history=true;
+   const preview=await catalogPost("/api/catalog/edit-preview",payload);
+   if(!catalogInlineCurrent()||!catalogConfirmCardHistory(preview,folder))return false;
+  }
+  const response=await catalogPost("/api/catalog/edit",payload);
+  f.history=false;
   catalogRegisterInstall(response.card.register||null,true);
   if(typeof resetFingerprints==="function")resetFingerprints();
   f.card=response.card;f.savedCard=response.card;f.baseRevision=response.card.revision;f.raw=null;f.edits=new Map();f.invalid=new Map();f.dirty=false;f.message=response.warning||"Saved.";
@@ -230,12 +262,13 @@ async function catalogSaveInline(){
    renderGames();if(typeof resetPreviews==="function")resetPreviews();
    try{
     const fresh=await fetchJSON("/api/game?"+new URLSearchParams({platform,game:folder}));
-    if(fresh?.game){state.game=fresh;if(row){row.release_count=fresh.game.releases?.length||0;row.default_release=fresh.game.default_release||"";row.variant_count=fresh.game.variants?.length||0;renderGames();}}
+    if(fresh?.game){state.game=fresh;if(row){row.release_count=fresh.game.releases?.length||0;row.default_edition=fresh.game.default_edition||"";row.default_release=fresh.game.default_release||"";row.variant_count=fresh.game.variants?.length||0;renderGames();}}
     state.sourceDefaults=await fetchJSON("/api/export-options");
     if(typeof renderSourceControls==="function")renderSourceControls();
    }catch(error){f.message+=" Could not refresh: "+error.message;}
   }
-  catalogUI.cardsCache=new Map();saved=true;
+  // Preserve a publication warning until the user dismisses the editor.
+  catalogUI.cardsCache=new Map();saved=!response.warning;
  }catch(error){f.error=error.message;}
  finally{f.saving=false;catalogUI.busy=false;catalogInlineRender();}
  return saved;
@@ -261,6 +294,7 @@ function catalogBindInline(){
  const f=catalogInline;
  document.querySelectorAll("[data-editor-source]").forEach(el=>el.addEventListener("click",()=>catalogSelectSource(el.dataset.editorSource)));
  $("catalog-raw-yaml")?.addEventListener("input",e=>{if(f.saving)return;f.raw=e.target.value;f.dirty=true;f.error="";f.message="";catalogEditorActions();});
+ $("catalog-raw-fingerprints")?.addEventListener("input",e=>{if(f.saving)return;catalogRegister.raw=e.target.value;catalogRegisterChanged();});
  $("catalog-validate-raw")?.addEventListener("click",catalogMaterializeDraft);
  $("catalog-editor-reload")?.addEventListener("click",()=>{f.mode=false;catalogStartInline();});
  $("catalog-editor-target")?.addEventListener("change",e=>{f.target=JSON.parse(e.target.value);f.extra=new Set();f.error="";f.message="";f.nameMode="";if(f.card.registry.sources.some(s=>s.id===f.target.source))f.preferredSource=f.target.source;catalogInlineRender();});
@@ -270,6 +304,7 @@ function catalogBindInline(){
  $("catalog-source-name")?.addEventListener("input",e=>{f.nameDraft=e.target.value;});
  $("catalog-save-source-name")?.addEventListener("click",catalogSaveSourceName);
  $("catalog-cancel-source-name")?.addEventListener("click",()=>{f.nameMode="";catalogInlineRender();});
+ $("catalog-card-history")?.addEventListener("change",e=>{if(!f.saving)f.history=e.target.checked;});
  $("catalog-inline-save")?.addEventListener("click",catalogFinishInline);
  $("catalog-inline-cancel")?.addEventListener("click",()=>{if(catalogLeaveInline())catalogInlineRender();});
  $("catalog-editor-discard")?.addEventListener("click",catalogDiscardInline);

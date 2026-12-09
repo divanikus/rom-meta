@@ -1,14 +1,17 @@
 package serveui
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"reflect"
 	"rommeta/internal/catalogchanges"
 	"rommeta/internal/catalogedit"
 	"rommeta/internal/catalogfold"
@@ -22,6 +25,7 @@ import (
 )
 
 type editRequest struct {
+	History  bool                      `json:"history,omitempty"`
 	Platform string                    `json:"platform"`
 	Game     string                    `json:"game"`
 	Revision string                    `json:"revision"`
@@ -31,6 +35,7 @@ type editRequest struct {
 	Register *catalogedit.DocumentEdit `json:"register,omitempty"`
 }
 type editorCard struct {
+	History *catalogfold.MutationResult `json:"history,omitempty"`
 	catalogedit.Card
 	Profile       gameProfile                `json:"profile"`
 	SourceProfile gameProfile                `json:"source_profile"`
@@ -51,6 +56,7 @@ type foldPreviewRequest struct {
 	Draft *catalogfold.Draft `json:"draft,omitempty"`
 }
 type foldApplyRequest struct {
+	History    bool                   `json:"history,omitempty"`
 	KeepBackup bool                   `json:"keep_backup,omitempty"`
 	Continue   bool                   `json:"continue,omitempty"`
 	Plan       string                 `json:"plan"`
@@ -123,8 +129,11 @@ func (s *server) editorCard(card catalogedit.Card, platform string) editorCard {
 	if err != nil {
 		return editorCard{Card: card}
 	}
-	blocks := sourceBlocks(doc, nil)
-	result := editorCard{Card: card, Profile: libraryProfile(doc.Root(), catalogyaml.Scalar(catalogyaml.Value(doc.Root(), "title")), platform, blocks), SourceProfile: buildGameProfile("", platform, blocks)}
+	profileRoot, blocks, err := browserProfile(doc, nil)
+	if err != nil {
+		return editorCard{Card: card, EditorError: err.Error()}
+	}
+	result := editorCard{Card: card, Profile: libraryProfile(profileRoot, catalogyaml.Scalar(catalogyaml.Value(doc.Root(), "title")), platform, blocks), SourceProfile: buildGameProfile("", platform, blocks)}
 	result.Records, result.Releases, err = catalogedit.Records([]byte(card.YAML))
 	if err == nil {
 		result.Registry, err = curation.Load(s.root)
@@ -134,6 +143,71 @@ func (s *server) editorCard(card catalogedit.Card, platform string) editorCard {
 	}
 	return result
 }
+func (request editRequest) patches() []catalogedit.Edit {
+	if request.Edits != nil {
+		return request.Edits
+	}
+	return []catalogedit.Edit{{Target: request.Target, Fields: request.Fields}}
+}
+
+// A raw draft may also carry a structured correction or paired fingerprints.
+// A change to disc membership remains visible in the transaction summary.
+func (request editRequest) historyKind(original string) string {
+	kind := "edit"
+	if request.Register != nil {
+		kind = "fingerprints"
+		patch := request.Register.Patch
+		if len(patch.Discs) > 0 {
+			return "disc-set"
+		}
+		for _, release := range patch.Releases {
+			if _, changed := release.Fields["disc_set"]; changed {
+				return "disc-set"
+			}
+		}
+	}
+	for _, edit := range request.patches() {
+		if edit.Target.Kind != "raw" || edit.YAML == nil {
+			continue
+		}
+		before, oldErr := catalogyaml.Parse([]byte(original))
+		after, newErr := catalogyaml.Parse([]byte(*edit.YAML))
+		if oldErr == nil && newErr == nil {
+			a, _ := catalogyaml.DiscSets(before.Root())
+			b, _ := catalogyaml.DiscSets(after.Root())
+			if !reflect.DeepEqual(a, b) {
+				return "disc-set"
+			}
+		}
+		if request.Register == nil {
+			kind = "raw"
+		}
+	}
+	return kind
+}
+
+func (s *server) recordedEdit(ctx context.Context, request editRequest, preview bool) (catalogedit.Card, *catalogedit.Register, catalogfold.MutationResult, error) {
+	original, err := catalogedit.Read(s.root, request.Platform, request.Game)
+	if err != nil {
+		return catalogedit.Card{}, nil, catalogfold.MutationResult{}, err
+	}
+	if original.Revision != request.Revision {
+		return catalogedit.Card{}, nil, catalogfold.MutationResult{}, fmt.Errorf("card changed since it was opened; reload before saving")
+	}
+
+	var card catalogedit.Card
+	var register *catalogedit.Register
+	mutate := func(stageRoot string) error {
+		var saveErr error
+		card, register, saveErr = catalogedit.SaveStaged(stageRoot, s.root, request.Platform, request.Game, request.Revision, request.patches(), request.Register)
+		return saveErr
+	}
+	kind := request.historyKind(original.YAML)
+	var history catalogfold.MutationResult
+	history, err = catalogfold.CardMutation(ctx, s.root, request.Platform, "web", kind, request.Game, !preview, request.History || original.SchemaVersion != 2, mutate)
+	return card, register, history, err
+}
+
 func (s *server) catalogEdit(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		if !s.allowEdit {
@@ -175,13 +249,16 @@ func (s *server) catalogEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 	batch := catalogchanges.Begin(exporter.RefreshPlatformIndex)
-	edits := request.Edits
-	if edits == nil {
-		edits = []catalogedit.Edit{{Target: request.Target, Fields: request.Fields}}
-	}
+	edits := request.patches()
 	var card catalogedit.Card
 	var register *catalogedit.Register
-	if request.Register != nil {
+	var history catalogfold.MutationResult
+	original, readErr := catalogedit.Read(s.root, request.Platform, request.Game)
+	if readErr != nil {
+		err = readErr
+	} else if request.History || original.SchemaVersion == 2 {
+		card, register, history, err = s.recordedEdit(r.Context(), request, false)
+	} else if request.Register != nil {
 		var documents catalogedit.PreparedDocuments
 		documents, err = catalogedit.SaveDocuments(s.root, request.Platform, request.Game, request.Revision, edits, *request.Register)
 		card = documents.Card
@@ -190,7 +267,7 @@ func (s *server) catalogEdit(w http.ResponseWriter, r *http.Request) {
 		card, err = catalogedit.SaveEdits(s.root, request.Platform, request.Game, request.Revision, edits)
 	}
 	indexErr := batch.Finish()
-	if err != nil {
+	if err != nil && !history.Published {
 		writeError(w, 409, err)
 		return
 	}
@@ -200,8 +277,11 @@ func (s *server) catalogEdit(w http.ResponseWriter, r *http.Request) {
 	editor := s.editorCard(card, request.Platform)
 	editor.Register = register
 	result := map[string]any{"card": editor, "saved": true}
-	if indexErr != nil {
-		result["warning"] = indexErr.Error()
+	if request.History {
+		result["history"] = history
+	}
+	if warning := errors.Join(err, indexErr); warning != nil {
+		result["warning"] = warning.Error()
 	}
 	writeJSON(w, result)
 }
@@ -211,6 +291,23 @@ func (s *server) catalogEditPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request.Platform = s.resolvePlatform(request.Platform)
+	if request.History {
+		if !s.editMu.TryLock() {
+			writeError(w, 409, fmt.Errorf("another catalog operation is running"))
+			return
+		}
+		defer s.editMu.Unlock()
+		card, register, history, err := s.recordedEdit(r.Context(), request, true)
+		if err != nil {
+			writeError(w, 409, err)
+			return
+		}
+		editor := s.editorCard(card, request.Platform)
+		editor.Register = register
+		editor.History = &history
+		writeJSON(w, editor)
+		return
+	}
 	card, err := catalogedit.Read(s.root, request.Platform, request.Game)
 	if err != nil {
 		writeError(w, 400, err)
@@ -220,10 +317,7 @@ func (s *server) catalogEditPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, fmt.Errorf("card changed; reload before previewing"))
 		return
 	}
-	edits := request.Edits
-	if edits == nil {
-		edits = []catalogedit.Edit{{Target: request.Target, Fields: request.Fields}}
-	}
+	edits := request.patches()
 	if request.Register != nil {
 		documents, e := catalogedit.PrepareDocuments(s.root, request.Platform, request.Game, request.Revision, edits, *request.Register)
 		if e != nil {
@@ -449,7 +543,7 @@ func (s *server) foldApply(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 	batch := catalogchanges.Begin(exporter.RefreshPlatformIndex)
-	result, err := stored.plan.Apply(r.Context(), request.Decisions, request.KeepBackup)
+	result, err := stored.plan.Apply(r.Context(), request.Decisions, request.KeepBackup, request.History)
 	indexErr := batch.Finish()
 	// Every apply attempt consumes the plan: MAME staging or earlier platform work
 	// may have changed even on error. No blind replay of a partially applied plan.

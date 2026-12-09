@@ -74,12 +74,19 @@ func refreshRelationships(options ImportOptions) (ImportResult, error) {
 	result := ImportResult{DataRoot: root, APIBaseURL: settings.APIBaseURL, Apply: options.Apply, Limit: options.Limit, RateLimitPerSecond: settings.RateLimitPerSecond}
 	var paths []string
 	ids := map[int]bool{}
-	files, platformCount, err := relationshipCatalogFiles(root, options.Platform)
+	catalogRoot := firstNonEmpty(options.CatalogRoot, root)
+	files, platformCount, err := relationshipCatalogFiles(catalogRoot, options.Platform)
+	name := func(path string) string {
+		if options.Maintenance != nil {
+			return options.Maintenance.RelationNames[path]
+		}
+		return filepath.Base(filepath.Dir(path))
+	}
 	if err != nil {
 		return result, err
 	}
 	scanned, err := visitRelationshipFiles(files, func(done int, path string) {
-		reportStage(options.Progress, options.Apply, "reading relationships", done, len(files), filepath.Base(filepath.Dir(path)))
+		reportStage(options.Progress, options.Apply, "reading relationships", done, len(files), name(path))
 	}, func(path string) (relationshipFile, error) {
 		data, err := catalogfs.ReadFile(path)
 		if err != nil {
@@ -166,7 +173,7 @@ func refreshRelationships(options ImportOptions) (ImportResult, error) {
 		}
 	}
 	writes, writeErr := visitRelationshipFiles(paths, func(done int, path string) {
-		reportStage(options.Progress, true, "writing relationships", done, len(paths), filepath.Base(filepath.Dir(path)))
+		reportStage(options.Progress, true, "writing relationships", done, len(paths), name(path))
 	}, func(path string) (relationshipWrite, error) {
 		data, err := catalogfs.ReadFile(path)
 		if err != nil {
@@ -178,7 +185,7 @@ func refreshRelationships(options ImportOptions) (ImportResult, error) {
 			return item, err
 		}
 		if changed {
-			if err = atomicfile.WriteFile(path, updated, 0644); err != nil {
+			if err = atomicfile.WriteV1CardFile(path, updated, 0644); err != nil {
 				return item, err
 			}
 			item.Changed = true
@@ -189,7 +196,7 @@ func refreshRelationships(options ImportOptions) (ImportResult, error) {
 		if item.Missing > 0 {
 			result.FailedSearchCount++
 			if len(result.Failures) < 10 {
-				result.Failures = append(result.Failures, ImportFailure{Game: filepath.Base(filepath.Dir(item.Path)), Error: "IGDB omitted an existing ID; its match was preserved"})
+				result.Failures = append(result.Failures, ImportFailure{Game: name(item.Path), Error: "IGDB omitted an existing ID; its match was preserved"})
 			}
 		}
 		if item.Changed {
@@ -323,7 +330,7 @@ func relationshipCatalogFiles(root, platform string) ([]string, int, error) {
 		}
 		count++
 		for _, g := range games {
-			if !g.IsDir() || strings.HasPrefix(g.Name(), ".") || strings.HasPrefix(g.Name(), "_") || catalogrules.IsIgnoredGameFolder(g.Name()) {
+			if !catalogfs.IsCardDir(dir, g) || catalogrules.IsIgnoredGameFolder(g.Name()) {
 				continue
 			}
 			files = append(files, filepath.Join(dir, g.Name(), "game.yaml"))

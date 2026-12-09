@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"rommeta/internal/catalogrules"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/regions"
 	"rommeta/internal/titlematch"
@@ -133,7 +134,7 @@ func observedTitleContext(name string) *TitleContext {
 		name = strings.TrimSuffix(name, filepath.Ext(name))
 	}
 	c := &TitleContext{Release: name}
-	c.Regional = cleanRegionalTitle(name, c)
+	c.Regional = cleanRegionalTitle(name, c, nil)
 	c.Regions, c.Languages = sortedTitleValues(c.Regions), sortedTitleValues(c.Languages)
 	return c
 }
@@ -228,19 +229,9 @@ func opticalDiscNumber(token string) int {
 }
 func opticalNumber(s string) int {
 	for n := 1; n <= 32; n++ {
-		if s == strconv.Itoa(n) || strings.EqualFold(s, romanDisc(n)) {
+		if s == strconv.Itoa(n) || strings.EqualFold(s, catalogrules.RomanDisc(n)) {
 			return n
 		}
 	}
 	return 0
-}
-func romanDisc(n int) string {
-	out := ""
-	for i, v := range []int{10, 9, 5, 4, 1} {
-		for n >= v {
-			out += []string{"X", "IX", "V", "IV", "I"}[i]
-			n -= v
-		}
-	}
-	return out
 }

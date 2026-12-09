@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/curation"
 	"strings"
@@ -14,6 +15,8 @@ import (
 // Source + indices address the exact saved observation under a card revision.
 // Match -1 selects source-level fields. Kind manual creates a scoped record.
 type Target struct {
+	Edition      string `json:"edition,omitempty"`
+	Release      string `json:"release,omitempty"`
 	Kind         string `json:"kind"`
 	Source       string `json:"source,omitempty"`
 	Match        int    `json:"match"`
@@ -52,52 +55,110 @@ func Records(data []byte) ([]SourceRecord, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	err = catalogyaml.Mapping(catalogyaml.Value(doc.Root(), "sources"), func(source string, stanza *yaml.Node) error {
-		fields, e := recordFields(stanza, "matches")
-		if e != nil {
-			return e
+	appendRecords := func(node *yaml.Node, edition, release string) error {
+		start := len(result)
+		scope := edition
+		if release != "" {
+			scope += " / " + release
 		}
-		result = append(result, SourceRecord{Target: Target{Kind: "source", Source: source, Match: -1}, Label: "Source details", Fields: fields})
-		matches := catalogyaml.Value(stanza, "matches")
-		if matches == nil {
-			return nil
+		if edition != "" {
+			fields := Patch{}
+			for _, key := range Fields {
+				if n := catalogyaml.Value(node, key); n != nil {
+					var v any
+					if err := n.Decode(&v); err != nil {
+						return err
+					}
+					fields[key] = v
+				}
+			}
+			result = append(result, SourceRecord{Target: Target{Kind: "metadata", Match: -1}, Label: "Fields", Fields: fields})
 		}
-		if matches.Kind != yaml.SequenceNode {
-			return fmt.Errorf("source matches must be a list")
-		}
-		for i, match := range matches.Content {
-			fields, e := recordFields(match, "")
+		err := catalogyaml.Mapping(catalogyaml.Value(node, "sources"), func(source string, stanza *yaml.Node) error {
+			fields, e := recordFields(stanza, "matches")
 			if e != nil {
 				return e
 			}
-			label := fmt.Sprintf("Record %d", i+1)
-			if title := catalogyaml.Scalar(catalogyaml.Value(match, "title")); title != "" {
-				label += " · " + title
+			result = append(result, SourceRecord{Target: Target{Kind: "source", Source: source, Match: -1}, Label: "Source details", Fields: fields})
+			matches := catalogyaml.Value(stanza, "matches")
+			if matches == nil {
+				return nil
 			}
-			if scope := catalogyaml.Scalar(catalogyaml.Value(match, "release")); scope != "" {
-				label += " · " + scope
+			if matches.Kind != yaml.SequenceNode {
+				return fmt.Errorf("source matches must be a list")
 			}
-			result = append(result, SourceRecord{Target: Target{Kind: "source", Source: source, Match: i}, Label: label, Fields: fields})
-			nested := catalogyaml.Value(match, "releases")
-			if nested != nil && nested.Kind == yaml.SequenceNode {
-				for j, n := range nested.Content {
-					if n.Kind != yaml.MappingNode {
-						continue
+			for i, match := range matches.Content {
+				fields, e := recordFields(match, "")
+				if e != nil {
+					return e
+				}
+				label := fmt.Sprintf("Record %d", i+1)
+				if title := catalogyaml.Scalar(catalogyaml.Value(match, "title")); title != "" {
+					label += " · " + title
+				}
+				if scope := catalogyaml.Scalar(catalogyaml.Value(match, "release")); scope != "" {
+					label += " · " + scope
+				}
+				result = append(result, SourceRecord{Target: Target{Kind: "source", Source: source, Match: i}, Label: label, Fields: fields})
+				nested := catalogyaml.Value(match, "releases")
+				if nested != nil && nested.Kind == yaml.SequenceNode {
+					for j, n := range nested.Content {
+						if n.Kind != yaml.MappingNode {
+							continue
+						}
+						values, e := recordFields(n, "")
+						if e != nil {
+							return e
+						}
+						index := j
+						result = append(result, SourceRecord{Target: Target{Kind: "source", Source: source, Match: i, ReleaseIndex: &index}, Label: label + " / " + catalogyaml.Scalar(catalogyaml.Value(n, "release")), Fields: values})
 					}
-					values, e := recordFields(n, "")
-					if e != nil {
-						return e
-					}
-					index := j
-					result = append(result, SourceRecord{Target: Target{Kind: "source", Source: source, Match: i, ReleaseIndex: &index}, Label: label + " / " + catalogyaml.Scalar(catalogyaml.Value(n, "release")), Fields: values})
 				}
 			}
+			return nil
+		})
+		if edition != "" {
+			for i := start; i < len(result); i++ {
+				result[i].Target.Edition = edition
+				result[i].Target.Release = release
+				result[i].Label = scope + " · " + result[i].Label
+			}
 		}
-		return nil
-	})
+		return err
+	}
+	if err := appendRecords(doc.Root(), "", ""); err != nil {
+		return nil, nil, err
+	}
+	version, err := catalogschema.ExplicitNodeVersion(doc.Root())
+	if err != nil {
+		return nil, nil, err
+	}
+	if version == 2 {
+		err = catalogyaml.Mapping(catalogyaml.Value(doc.Root(), "editions"), func(ed string, e *yaml.Node) error {
+			if err := appendRecords(e, ed, ""); err != nil {
+				return err
+			}
+			return catalogyaml.Mapping(catalogyaml.Value(e, "releases"), func(k string, n *yaml.Node) error { return appendRecords(n, ed, k) })
+		})
+	}
 	return result, releases, err
 }
 func targetNode(root *yaml.Node, t Target) (*yaml.Node, error) {
+	if t.Edition != "" || t.Release != "" {
+		if t.Edition == "" || t.Scope != "" {
+			return nil, fmt.Errorf("choose an edition and optional release")
+		}
+		root = catalogyaml.Value(catalogyaml.Value(root, "editions"), t.Edition)
+		if t.Release != "" {
+			root = catalogyaml.Value(catalogyaml.Value(root, "releases"), t.Release)
+		}
+		if root == nil {
+			return nil, fmt.Errorf("unknown edition or release")
+		}
+		if t.Kind == "metadata" {
+			return root, nil
+		}
+	}
 	sources := catalogyaml.Value(root, "sources")
 	if t.Kind == "manual" {
 		if t.Scope != "" && catalogyaml.Value(catalogyaml.Value(root, "releases"), t.Scope) == nil {
@@ -121,7 +182,7 @@ func targetNode(root *yaml.Node, t Target) (*yaml.Node, error) {
 			return nil, fmt.Errorf("source matches must be a list")
 		}
 		for _, m := range matches.Content {
-			if catalogyaml.Scalar(catalogyaml.Value(m, "release")) == t.Scope && catalogyaml.Value(m, "releases") == nil {
+			if catalogyaml.Scalar(catalogyaml.Value(m, "release")) == t.Scope && catalogyaml.Value(m, "releases") == nil && catalogyaml.Value(m, "targets") == nil {
 				return nil, fmt.Errorf("this source already has a record for that scope; choose its existing record")
 			}
 		}
@@ -266,6 +327,9 @@ func validRecordValue(key string, value any) error {
 
 func ApplyTarget(data []byte, t Target, patch Patch) ([]byte, error) {
 	if t.Kind == "" || t.Kind == "library" {
+		if t.Edition != "" || t.Release != "" {
+			return nil, fmt.Errorf("use a metadata target for edition or release fields")
+		}
 		return Apply(data, patch)
 	}
 	doc, err := catalogyaml.Parse(data)
@@ -277,6 +341,9 @@ func ApplyTarget(data []byte, t Target, patch Patch) ([]byte, error) {
 		return nil, err
 	}
 	for k, v := range patch {
+		if t.Kind == "metadata" && !Editable(k) {
+			return nil, fmt.Errorf("invalid metadata field %q", k)
+		}
 		if strings.TrimSpace(k) == "" || len(k) > 200 || strings.ContainsAny(k, "\x00\r\n") || k == "matches" || k == "__proto__" || k == "constructor" || k == "prototype" {
 			return nil, fmt.Errorf("invalid source field %q", k)
 		}
@@ -340,7 +407,10 @@ func ApplyEdits(data []byte, edits []Edit) ([]byte, error) {
 	return data, nil
 }
 func SaveEdits(root, platform, folder, revision string, edits []Edit) (Card, error) {
-	registry, err := curation.Load(root)
+	return saveEdits(root, root, platform, folder, revision, edits)
+}
+func saveEdits(root, registryRoot, platform, folder, revision string, edits []Edit) (Card, error) {
+	registry, err := curation.Load(registryRoot)
 	if err != nil {
 		return Card{}, err
 	}
@@ -365,7 +435,7 @@ func SaveEdits(root, platform, folder, revision string, edits []Edit) (Card, err
 	if err != nil {
 		return Card{}, err
 	}
-	if err = CheckRawReferences(root, platform, folder, edits, updated); err != nil {
+	if err = checkRawReferences(root, registryRoot, platform, folder, edits, updated); err != nil {
 		return Card{}, err
 	}
 	if len(edits) == 0 {
@@ -375,7 +445,15 @@ func SaveEdits(root, platform, folder, revision string, edits []Edit) (Card, err
 	if err != nil {
 		return Card{}, err
 	}
-	if err = atomicfile.WriteFile(file, updated, info.Mode().Perm()); err != nil {
+	writer := atomicfile.WriteV1CardFile
+	v, err := catalogschema.Version(data)
+	if err != nil {
+		return Card{}, err
+	}
+	if v == 2 {
+		writer = atomicfile.WriteFile
+	}
+	if err = writer(file, updated, info.Mode().Perm()); err != nil {
 		return Card{}, err
 	}
 	return Inspect(updated)

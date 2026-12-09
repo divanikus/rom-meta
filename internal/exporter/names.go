@@ -12,6 +12,7 @@ import (
 )
 
 type catalogIndex struct {
+	native             *nativeLookup
 	media              mediaInventory
 	ExportCanonical    map[string][]*game
 	ExportShortNames   map[string][]*game
@@ -117,6 +118,9 @@ func indexNames(index *catalogIndex, g *game) {
 	})
 }
 func nameFallback(root string, index *catalogIndex, record *Record, profile Profile, system string) error {
+	if nativeSuggestions(root, index, record) {
+		return nil
+	}
 	names := []string{record.ROM}
 	if record.Member != "" {
 		names = append(names, record.Member)
@@ -217,7 +221,7 @@ func attachRecord(root string, g *game, release string, record *Record, profile 
 		return err
 	}
 	basis := release
-	if basis == "" {
+	if basis == "" && !g.deferDefault {
 		basis = catalogyaml.DefaultRelease(g.root)
 	}
 	return attachMetadataRecord(root, g, release, basis, record, profile, system)
@@ -226,6 +230,7 @@ func attachRecord(root string, g *game, release string, record *Record, profile 
 // An explicit metadata basis lets catalog browsing retain an unselected edition.
 // Export callers keep their established default-release behavior above.
 func attachMetadataRecord(root string, g *game, release, basis string, record *Record, profile Profile, system string) error {
+	record.Edition = g.edition
 	record.GameTitle = g.name
 	record.Game, _ = filepath.Rel(root, g.path)
 	record.Game = filepath.ToSlash(record.Game)

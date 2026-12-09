@@ -22,6 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/exporter"
 	"rommeta/internal/providerrefs"
 	"rommeta/internal/zipnames"
@@ -186,12 +187,19 @@ type IdentityConflict struct{ Reason string }
 
 func (e *IdentityConflict) Error() string { return e.Reason }
 
+func gameIdentityID(match map[string]any, idKey string) int64 {
+	if idKey == "screenscraper_id" && providerrefs.ScreenScraperNonGameTitle(textValue(match["title"])) {
+		return 0
+	}
+	return positiveID(match[idKey])
+}
+
 func chooseMatch(matches []map[string]any, idKey, release string) (map[string]any, int, int64, string, error) {
 	var id int64
 	chosen := -1
 	rank := 100
 	for i, m := range matches {
-		n := positiveID(m[idKey])
+		n := gameIdentityID(m, idKey)
 		if n == 0 {
 			continue
 		}
@@ -208,7 +216,7 @@ func chooseMatch(matches []map[string]any, idKey, release string) (map[string]an
 	}
 	for _, m := range matches {
 		r := map[string]int{"exact-release": 0, "listed-release": 1, "shared-card": 2, "card-donor": 3}[sourceScope(m, release)]
-		if n := positiveID(m[idKey]); n != 0 && r == rank && n != id {
+		if n := gameIdentityID(m, idKey); n != 0 && r == rank && n != id {
 			return nil, 0, 0, "", &IdentityConflict{Reason: fmt.Sprintf("conflicting %s values at the same release scope", idKey)}
 		}
 	}
@@ -304,7 +312,7 @@ func validPlayers(s string) bool {
 	}
 	return true
 }
-func readProviderYAML(root, name string, out any) (FileState, error) {
+func readProviderYAML(root, name string, out *[]byte) (FileState, error) {
 	state, e := fileState(root, name, 16<<20)
 	if e != nil {
 		return state, e
@@ -313,9 +321,7 @@ func readProviderYAML(root, name string, out any) (FileState, error) {
 	if e != nil {
 		return state, e
 	}
-	if e = yaml.Unmarshal(b, out); e != nil {
-		return state, fmt.Errorf("invalid catalog source YAML")
-	}
+	*out = b
 	again, e := fileState(root, name, 16<<20)
 	if e != nil || again != state {
 		return state, fmt.Errorf("catalog changed while reading")
@@ -370,21 +376,32 @@ func buildProviderEvidence(p *Plan, entry Entry) (*ProviderEvidence, error) {
 	if e != nil {
 		return nil, e
 	}
-	var doc providerDocument
-	gameFile, e := readProviderYAML(p.DataRoot, filepath.Join(p.DataRoot, filepath.FromSlash(rel), "game.yaml"), &doc)
+	var game, fingerprints []byte
+	gameFile, e := readProviderYAML(p.DataRoot, filepath.Join(p.DataRoot, filepath.FromSlash(rel), "game.yaml"), &game)
 	if e != nil {
 		return nil, e
 	}
-	if _, ok := doc.Releases[entry.Source.Release]; !ok {
-		return nil, fmt.Errorf("recognized release absent from source card")
-	}
-	var fps fingerprintDocument
-	fingerFile, e := readProviderYAML(p.DataRoot, filepath.Join(p.DataRoot, filepath.FromSlash(rel), "fingerprints.yaml"), &fps)
+	fingerFile, e := readProviderYAML(p.DataRoot, filepath.Join(p.DataRoot, filepath.FromSlash(rel), "fingerprints.yaml"), &fingerprints)
 	if e != nil {
 		return nil, e
 	}
 	proof, e := payloadProof(entry)
 	if e != nil {
+		return nil, e
+	}
+	game, fingerprints, e = projectOwner(entry.Source, game, fingerprints, proof)
+	if e != nil {
+		return nil, e
+	}
+	var doc providerDocument
+	var fps fingerprintDocument
+	if e = yaml.Unmarshal(game, &doc); e != nil {
+		return nil, e
+	}
+	if _, ok := doc.Releases[entry.Source.Release]; !ok {
+		return nil, fmt.Errorf("recognized release absent from source card")
+	}
+	if e = yaml.Unmarshal(fingerprints, &fps); e != nil {
 		return nil, e
 	}
 	return assembleProviderEvidence(entry, doc, fps, proof, []FileState{gameFile, fingerFile})
@@ -393,6 +410,11 @@ func buildProviderEvidence(p *Plan, entry Entry) (*ProviderEvidence, error) {
 // ProjectSnapshot reuses the native consumer normalization over a portable API
 // snapshot. It does not read local catalog files or fetch a metadata provider.
 func ProjectSnapshot(record exporter.Record, gameYAML, fingerprintYAML []byte, proof VerificationProof, before map[string]json.RawMessage) (*ProviderEvidence, map[string]string, error) {
+	originalGame, originalFingerprints := gameYAML, fingerprintYAML
+	gameYAML, fingerprintYAML, err := projectOwner(record, gameYAML, fingerprintYAML, proof)
+	if err != nil {
+		return nil, nil, err
+	}
 	var doc providerDocument
 	var fps fingerprintDocument
 	if err := yaml.Unmarshal(gameYAML, &doc); err != nil {
@@ -403,8 +425,15 @@ func ProjectSnapshot(record exporter.Record, gameYAML, fingerprintYAML []byte, p
 	}
 	var derivative *DerivativeIdentity
 	if record.Variant != "" {
-		var err error
-		derivative, err = snapshotVariant(record, gameYAML, fingerprintYAML, proof)
+		version, err := catalogschema.Version(originalGame)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(record.DiscVariants) > 0 {
+			derivative, err = snapshotVariantCHDGroup(record, originalGame, originalFingerprints, proof, version == 2)
+		} else {
+			derivative, err = snapshotVariant(record, gameYAML, fingerprintYAML, proof, version == 2)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -443,18 +472,13 @@ func ProjectSnapshot(record exporter.Record, gameYAML, fingerprintYAML []byte, p
 		evidence.Unsupported = append(evidence.Unsupported, "Derived languages, translation version and credits: retained in derivative provenance; no equivalent native provider fields")
 	}
 	form := providerForm(entry, evidence)
-	if derivative != nil && translationIdentity(derivative.Info) {
-		title, err := exporter.OriginalGameTitle(gameYAML, record.MetadataRelease)
-		if err != nil {
-			return nil, nil, err
-		}
-		derivative.OriginalTitle = title
+	if derivative != nil && derivative.OriginalTitle != "" {
 		name := rawString(before, "name")
 		// Accept filesystem-derived names and our prior derivative title. Explicit
 		// owner names and locks remain protected during ordinary fill-only imports.
 		automatic := name == "" || name == rawString(before, "fs_name") || name == rawString(before, "fs_name_no_ext") || name == rawString(before, "fs_name_no_tags") || name == record.Fields["title"].Value
-		if title != "" && automatic && !fieldLocked(before, "name") {
-			form["name"] = title
+		if automatic && !fieldLocked(before, "name") {
+			form["name"] = derivative.OriginalTitle
 		}
 	}
 	return evidence, form, nil
@@ -462,7 +486,7 @@ func ProjectSnapshot(record exporter.Record, gameYAML, fingerprintYAML []byte, p
 
 func assembleProviderEvidence(entry Entry, doc providerDocument, fps fingerprintDocument, proof VerificationProof, files []FileState) (*ProviderEvidence, error) {
 	basis := entry.Source.Release
-	if entry.Source.Variant != "" {
+	if entry.Source.Variant != "" || basis == "" && entry.Source.Edition != "" {
 		basis = entry.Source.MetadataRelease
 		if entry.Source.Payload != nil {
 			proof.Components = entry.Source.Payload.Components

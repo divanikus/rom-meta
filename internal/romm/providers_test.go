@@ -508,3 +508,14 @@ func TestQuotedFingerprintSizeKeepsExactVerification(t *testing.T) {
 		}
 	}
 }
+
+func TestChooseScreenScraperIdentityIgnoresServiceBuckets(t *testing.T) {
+	matches := []map[string]any{
+		{"screenscraper_id": 99, "title": "ZZZ(notgame):GameShark", "release": "Game (USA)"},
+		{"screenscraper_id": 42, "title": "Game"},
+	}
+	_, _, id, _, err := chooseMatch(matches, "screenscraper_id", "Game (USA)")
+	if err != nil || id != 42 {
+		t.Fatalf("expected real game ID, got %d, %v", id, err)
+	}
+}

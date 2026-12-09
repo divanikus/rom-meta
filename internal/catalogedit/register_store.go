@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogchanges"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/curation"
 )
@@ -28,6 +29,9 @@ type PreparedDocuments struct {
 }
 
 func PrepareDocuments(root, platform, folder, revision string, edits []Edit, register DocumentEdit) (PreparedDocuments, error) {
+	return prepareDocuments(root, root, platform, folder, revision, edits, register)
+}
+func prepareDocuments(root, registryRoot, platform, folder, revision string, edits []Edit, register DocumentEdit) (PreparedDocuments, error) {
 	result := PreparedDocuments{}
 	path, err := GamePath(root, platform, folder)
 	if err != nil {
@@ -48,9 +52,20 @@ func PrepareDocuments(root, platform, folder, revision string, edits []Edit, reg
 	if register.Revision == "" || Hash(fingerprints) != register.Revision {
 		return result, fmt.Errorf("fingerprints changed since they were opened; reload before saving")
 	}
+	schema, err := catalogschema.Version(game)
+	if err != nil {
+		return result, err
+	}
+	if schema == 1 {
+		for _, data := range [][]byte{game, fingerprints} {
+			if err := catalogschema.RequireV1(data); err != nil {
+				return result, err
+			}
+		}
+	}
 	result.oldGame = game
 	result.oldFingerprints = fingerprints
-	registry, err := curation.Load(root)
+	registry, err := curation.Load(registryRoot)
 	if err != nil {
 		return result, err
 	}
@@ -68,15 +83,22 @@ func PrepareDocuments(root, platform, folder, revision string, edits []Edit, reg
 			return result, fmt.Errorf("fingerprints YAML must be at most 3 MiB")
 		}
 		fingerprints = []byte(*register.YAML)
-		if err = validateFingerprintDraft(result.oldFingerprints, fingerprints); err != nil {
-			return result, err
+		if schema == 1 {
+			if err := catalogschema.RequireV1(fingerprints); err != nil {
+				return result, err
+			}
+			if err = validateFingerprintDraft(result.oldFingerprints, fingerprints); err != nil {
+				return result, err
+			}
+		} else if len(fingerprints) == 0 && len(result.oldFingerprints) > 0 {
+			return result, fmt.Errorf("use items: [] to clear a fingerprint register")
 		}
 	}
 	game, fingerprints, err = ApplyRegister(game, fingerprints, register.Patch)
 	if err != nil {
 		return result, err
 	}
-	if err = CheckRawReferences(root, platform, folder, edits, game, fingerprints); err != nil {
+	if err = checkRawReferences(root, registryRoot, platform, folder, edits, game, fingerprints); err != nil {
 		return result, err
 	}
 	result.Card, err = Inspect(game)
@@ -98,6 +120,23 @@ func SaveDocuments(root, platform, folder, revision string, edits []Edit, regist
 	}
 	err = writeDocuments(result, os.Rename)
 	return result, err
+}
+
+// SaveStaged validates the draft against the cloned card and the live named
+// source registry. Private configuration never enters the platform stage.
+func SaveStaged(stageRoot, registryRoot, platform, folder, revision string, edits []Edit, register *DocumentEdit) (Card, *Register, error) {
+	if register == nil {
+		card, err := saveEdits(stageRoot, registryRoot, platform, folder, revision, edits)
+		return card, nil, err
+	}
+	docs, err := prepareDocuments(stageRoot, registryRoot, platform, folder, revision, edits, *register)
+	if err != nil {
+		return Card{}, nil, err
+	}
+	if err := writeDocuments(docs, os.Rename); err != nil {
+		return Card{}, nil, err
+	}
+	return docs.Card, &docs.Register, nil
 }
 
 // Stage every changed document before touching originals. Packed documents share

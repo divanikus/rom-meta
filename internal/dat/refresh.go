@@ -9,6 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/contentidentity"
 )
@@ -17,6 +18,7 @@ type platformMerge struct {
 	normalized    []gameBundle
 	changes       ImportChanges
 	newToExisting map[string]string
+	gameDocuments map[string]string
 }
 
 type existingBundle struct {
@@ -71,6 +73,11 @@ func planPlatformMerge(platformPath string, plan Plan, bundles []gameBundle, pro
 		return platformMerge{}, fmt.Errorf("platform path is not a directory: %s", platformPath)
 	}
 
+	if schema, err := catalogschema.DetectPlatformVersion(platformPath); err != nil {
+		return platformMerge{}, err
+	} else if schema != 1 {
+		return platformMerge{}, fmt.Errorf("platform schema_version %d requires a compatible writer", schema)
+	}
 	existing, err := readExistingBundles(platformPath, progress)
 	if err != nil {
 		return platformMerge{}, err
@@ -168,6 +175,11 @@ func identifyExistingBundle(folder string, gameContents, fingerprintContents []b
 	if err != nil {
 		return existingBundle{}, err
 	}
+	// Portable copies can omit both platform headers. Refuse to build
+	// a v1 snapshot around native cards even if no release name matches.
+	if err := catalogschema.RequireV1Node(document.Root()); err != nil {
+		return existingBundle{}, err
+	}
 	result := existingBundle{
 		contentKey:        catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(document.Root(), "fold"), "content_key")),
 		arcadeFamily:      catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(document.Root(), "arcade"), "platform")),
@@ -219,6 +231,9 @@ func identifyExistingBundle(folder string, gameContents, fingerprintContents []b
 		return existingBundle{}, err
 	}
 	if len(fingerprintContents) > 0 {
+		if err := catalogschema.RequireV1(fingerprintContents); err != nil {
+			return existingBundle{}, err
+		}
 		signatures, err := fingerprintReleaseSignatures(fingerprintContents)
 		if err != nil {
 			return existingBundle{}, err

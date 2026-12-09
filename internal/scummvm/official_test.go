@@ -135,7 +135,7 @@ func TestOfficialImportPreviewApplyOfflineAndIntegrity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cards, err := readExisting(filepath.Join(root, "platforms", Platform))
+	cards, err := readExistingGames(filepath.Join(root, "platforms", Platform))
 	if err != nil {
 		t.Fatal(err)
 	}

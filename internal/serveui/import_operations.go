@@ -2,6 +2,7 @@ package serveui
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 
 	"rommeta/internal/catalogchanges"
 	"rommeta/internal/catalogedit"
+	"rommeta/internal/catalogfold"
+	"rommeta/internal/catalogtxn"
 	"rommeta/internal/dat"
 	"rommeta/internal/exporter"
 )
@@ -22,20 +25,37 @@ const maxDATUpload = 256 << 20
 const maxDATExpanded = 512 << 20
 
 type importSummary struct {
-	Dataset      string           `json:"dataset"`
-	Format       string           `json:"format"`
-	Authority    string           `json:"authority"`
-	Platform     string           `json:"platform"`
-	Games        int              `json:"games"`
-	Releases     int              `json:"releases"`
-	Fingerprints int              `json:"fingerprints"`
-	Added        int              `json:"added"`
-	Reconciled   int              `json:"reconciled"`
-	Action       string           `json:"action"`
-	Conflicts    []string         `json:"conflicts,omitempty"`
-	Samples      []dat.GameSample `json:"samples,omitempty"`
-	Written      int              `json:"written"`
+	History      *catalogfold.MutationResult `json:"history,omitempty"`
+	inputStamp   string
+	Schema       int               `json:"schema"`
+	Editions     int               `json:"editions,omitempty"`
+	Discs        int               `json:"discs,omitempty"`
+	Variants     int               `json:"variants,omitempty"`
+	Dataset      string            `json:"dataset"`
+	Format       string            `json:"format"`
+	Authority    string            `json:"authority"`
+	Platform     string            `json:"platform"`
+	Games        int               `json:"games"`
+	Releases     int               `json:"releases"`
+	Fingerprints int               `json:"fingerprints"`
+	Added        int               `json:"added"`
+	Reconciled   int               `json:"reconciled"`
+	Action       string            `json:"action"`
+	Conflicts    []string          `json:"conflicts,omitempty"`
+	Samples      []dat.GameSample  `json:"samples,omitempty"`
+	Written      int               `json:"written"`
+	DiscSets     dat.DiscSetReport `json:"disc_sets"`
 }
+
+// DAT history is an import option, never accepted on unrelated operation routes.
+type datImportAction struct {
+	ID       string `json:"id"`
+	Revision int    `json:"revision"`
+	Member   string `json:"member,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	History  bool   `json:"history,omitempty"`
+}
+
 type importAction struct {
 	ID       string `json:"id"`
 	Revision int    `json:"revision"`
@@ -44,9 +64,9 @@ type importAction struct {
 }
 
 func summarizeImport(result dat.ImportResult) *importSummary {
-	return &importSummary{Dataset: result.Plan.DatasetName, Format: result.Plan.Format, Authority: result.Plan.Authority,
+	return &importSummary{Schema: result.Schema, Editions: result.EditionCount, Discs: result.DiscCount, Variants: result.VariantCount, Dataset: result.Plan.DatasetName, Format: result.Plan.Format, Authority: result.Plan.Authority,
 		Platform: filepath.Base(result.PlatformPath), Games: result.GameBundleCount, Releases: result.ReleaseCount, Fingerprints: result.FingerprintCount,
-		Added: result.Changes.Added, Reconciled: result.Changes.Reconciled, Action: result.Changes.Action, Conflicts: result.Changes.Conflicts, Samples: result.SampleGames, Written: result.WrittenFileCount}
+		Added: result.Changes.Added, Reconciled: result.Changes.Reconciled, Action: result.Changes.Action, Conflicts: result.Changes.Conflicts, Samples: result.SampleGames, Written: result.WrittenFileCount, DiscSets: result.DiscSets}
 }
 func uploadMembers(path string) ([]string, error) {
 	if strings.ToLower(filepath.Ext(path)) != ".zip" {
@@ -185,7 +205,7 @@ func (s *server) importUpload(w http.ResponseWriter, r *http.Request) {
 	s.operationsMu.Unlock()
 	keep = true
 	if len(members) < 2 {
-		if err := s.beginImport(op.ID, 1, op.Member, "", false); err != nil {
+		if err := s.beginImport(op.ID, 1, op.Member, "", false, false); err != nil {
 			s.changeOperation(op.ID, func(current *libraryOperation) { current.Error = s.importError(err, *current) })
 		}
 	}
@@ -195,11 +215,11 @@ func (s *server) importUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, snapshot)
 }
 func (s *server) importPlan(w http.ResponseWriter, r *http.Request) {
-	var input importAction
+	var input datImportAction
 	if !s.editRequest(w, r, &input) {
 		return
 	}
-	if err := s.beginImport(input.ID, input.Revision, input.Member, input.Platform, false); err != nil {
+	if err := s.beginImport(input.ID, input.Revision, input.Member, input.Platform, false, input.History); err != nil {
 		writeError(w, 409, err)
 		return
 	}
@@ -209,11 +229,11 @@ func (s *server) importPlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, op)
 }
 func (s *server) importApply(w http.ResponseWriter, r *http.Request) {
-	var input importAction
+	var input datImportAction
 	if !s.editRequest(w, r, &input) {
 		return
 	}
-	if err := s.beginImport(input.ID, input.Revision, "", "", true); err != nil {
+	if err := s.beginImport(input.ID, input.Revision, "", "", true, input.History); err != nil {
 		writeError(w, 409, err)
 		return
 	}
@@ -222,7 +242,7 @@ func (s *server) importApply(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, op)
 }
-func (s *server) beginImport(id string, revision int, member, platform string, apply bool) error {
+func (s *server) beginImport(id string, revision int, member, platform string, apply, history bool) error {
 	s.operationsMu.Lock()
 	op := s.operations[id]
 	if op == nil {
@@ -245,6 +265,10 @@ func (s *server) beginImport(id string, revision int, member, platform string, a
 	if apply && op.State != "ready" {
 		s.operationsMu.Unlock()
 		return fmt.Errorf("prepare and review the import plan first")
+	}
+	if apply && history != (op.Summary != nil && op.Summary.History != nil) {
+		s.operationsMu.Unlock()
+		return fmt.Errorf("history option changed; prepare and review the import plan again")
 	}
 	if !apply {
 		if strings.TrimSpace(platform) != "" && !catalogedit.Component(platform) {
@@ -300,10 +324,17 @@ func (s *server) beginImport(id string, revision int, member, platform string, a
 	op.Updated = time.Now().UTC()
 	snapshot := *op
 	s.operationsMu.Unlock()
-	go func() { defer s.editMu.Unlock(); defer unlock(); s.runImport(snapshot, apply) }()
+	go func() {
+		// A client can apply as soon as it observes "ready". Finish releasing
+		// both writer locks before publishing a terminal or actionable state.
+		finish := s.runImport(snapshot, apply, history, unlock)
+		s.changeOperation(snapshot.ID, finish)
+	}()
 	return nil
 }
-func (s *server) runImport(op libraryOperation, apply bool) {
+func (s *server) runImport(op libraryOperation, apply, history bool, unlock func()) func(*libraryOperation) {
+	defer s.editMu.Unlock()
+	defer unlock()
 	// Test seam uses the same progress callback and deterministic disconnect checks.
 	run := s.datImport
 	if run == nil {
@@ -311,6 +342,8 @@ func (s *server) runImport(op libraryOperation, apply bool) {
 	}
 	options, err := dat.LibraryOptions(dat.ImportOptions{DataRoot: s.root, MemberPath: op.Member, PlatformOverride: op.Platform, Apply: apply})
 	var result dat.ImportResult
+	var recorded catalogfold.MutationResult
+	var stamp string
 	var batch *catalogchanges.Batch
 	if err == nil {
 		options.Progress = func(p dat.ImportProgress) {
@@ -326,7 +359,21 @@ func (s *server) runImport(op libraryOperation, apply bool) {
 		if apply {
 			batch = catalogchanges.Begin(exporter.RefreshPlatformIndex)
 		}
+		options.Prepare = func(platform string, schema int) (dat.PlatformStage, error) {
+			var e error
+			stamp, e = s.recordedImportStamp(op.path, platform)
+			if e != nil {
+				return nil, e
+			}
+			if apply && (op.Summary == nil || op.Summary.inputStamp != stamp || op.Summary.Schema != schema) {
+				return nil, fmt.Errorf("DAT or destination changed; prepare the import plan again")
+			}
+			return catalogfold.ImportStage(context.Background(), s.root, "web", schema, apply, history, func(r catalogfold.MutationResult) { recorded = r }), nil
+		}
 		result, err = run(op.path, options)
+		if history && apply && !recorded.Published {
+			result.WrittenFileCount = 0
+		}
 	}
 	warning := ""
 	if batch != nil {
@@ -342,15 +389,24 @@ func (s *server) runImport(op libraryOperation, apply bool) {
 	if err == nil && !apply {
 		err = dat.ValidateImportPlan(result.Plan)
 	}
+	if recorded.Published && err != nil {
+		// Publication already happened. A retry must not start a new import.
+		warning += " " + s.importError(err, op)
+		err = nil
+	}
 	if apply && err == nil {
 		if cleanupErr := os.RemoveAll(op.dir); cleanupErr != nil {
 			warning += " Uploaded file cleanup: " + s.importError(cleanupErr, op)
 		}
 	}
-	s.changeOperation(op.ID, func(current *libraryOperation) {
+	return func(current *libraryOperation) {
 		current.Warning = warning
 		if result.PlatformPath != "" {
 			current.Summary = summarizeImport(result)
+			current.Summary.inputStamp = stamp
+			if history {
+				current.Summary.History = &recorded
+			}
 		}
 		if err != nil {
 			current.Error = s.importError(err, op)
@@ -367,7 +423,7 @@ func (s *server) runImport(op libraryOperation, apply bool) {
 		}
 		current.State = "succeeded"
 		current.Progress = dat.ImportProgress{Stage: "complete", Current: result.GameBundleCount, Total: result.GameBundleCount}
-	})
+	}
 }
 func (s *server) importError(err error, op libraryOperation) string {
 	message := err.Error()
@@ -388,4 +444,26 @@ func (s *server) importStamp() (string, error) {
 		hash.Write(data)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
+// The ordinary operation stamp detects RomMeta writes and settings changes.
+// DAT approval also binds the exact uploaded file and manual edits to
+// platform inputs, even when no revision marker has changed.
+func (s *server) recordedImportStamp(path, platform string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	rev, err := catalogtxn.Revision(context.Background(), filepath.Join(s.root, "platforms", platform))
+	if os.IsNotExist(err) {
+		rev = "absent"
+	} else if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x/%s/%s", h.Sum(nil), platform, rev), nil
 }

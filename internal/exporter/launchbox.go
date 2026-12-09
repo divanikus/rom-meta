@@ -48,7 +48,11 @@ func outputXMLPath(plan *Plan) string {
 // launchBoxID is stable for a catalog card regardless of its primary version.
 func launchBoxID(plan *Plan, record Record) string {
 	if record.Status == "matched" && record.Game != "" {
-		return launchBoxUUID(launchBoxPlatform(plan) + "\ncard:" + record.Game)
+		key := launchBoxPlatform(plan) + "\ncard:" + record.Game
+		if record.Edition != "" {
+			key += "\nedition:" + record.Edition
+		}
+		return launchBoxUUID(key)
 	}
 	return launchBoxUUID(launchBoxPlatform(plan) + "\ninput:" + launchBoxAbsolute(plan, record))
 }

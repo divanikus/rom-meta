@@ -307,6 +307,10 @@ func (resolver *LookupResolver) ResolveBindings(inputs []ObservedInput, allowGam
 			record.Status = "unsupported"
 			record.Reason = "observation is not a supported raw cartridge or single-payload ZIP"
 		} else {
+			if holdAddon(resolver.index, &record) {
+				plan.Records = append(plan.Records, record)
+				continue
+			}
 			if len(p.Components) > 0 {
 				if err := bindCompound(catalog.Root, resolver.index, &record, catalog.Profile, plan.System); err != nil {
 					return nil, err
@@ -319,8 +323,8 @@ func (resolver *LookupResolver) ResolveBindings(inputs []ObservedInput, allowGam
 				return nil, err
 			}
 			_, metadataOnly := metadataCartridges[plan.System]
-			if allowGame && !metadataOnly && record.Status == "unmatched" && !strings.Contains("/"+strings.ToLower(input.ROM), "/translations/") && !strings.Contains(strings.ToLower(input.ROM), "[t-") {
-				if err := resolver.bindGame(&record); err != nil {
+			if allowGame && !metadataOnly && record.Status == "unmatched" && !nativeSuggestions(catalog.Root, resolver.index, &record) && !strings.Contains("/"+strings.ToLower(input.ROM), "/translations/") && !strings.Contains(strings.ToLower(input.ROM), "[t-") {
+				if err := resolver.bindGame(&record, false); err != nil {
 					return nil, err
 				}
 			}
@@ -344,7 +348,7 @@ func bindingTitle(name string) string {
 	return nameKey(name)
 }
 
-func (resolver *LookupResolver) bindGame(record *Record) error {
+func (resolver *LookupResolver) bindGame(record *Record, allowAliases bool) error {
 	// Exact normalized title/authority aliases only; no edit-distance, region,
 	// revision or translation guessing. Archive/member disagreement is ambiguous.
 	games := map[string]*game{}
@@ -356,6 +360,19 @@ func (resolver *LookupResolver) bindGame(record *Record) error {
 		for _, fp := range bucket {
 			if keys[bindingTitle(fp.release)] || keys[bindingTitle(fp.game.name)] {
 				games[fp.game.path] = fp.game
+			}
+		}
+	}
+	if allowAliases {
+		for _, name := range []string{record.ROM, record.Member} {
+			if name == "" {
+				continue
+			}
+			for _, g := range resolver.index.gameCandidates(name) {
+				games[g.path] = g
+			}
+			for _, g := range resolver.index.GamesByName[bindingTitle(name)] {
+				games[g.path] = g
 			}
 		}
 	}

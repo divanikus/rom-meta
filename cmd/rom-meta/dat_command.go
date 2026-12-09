@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
+	"rommeta/internal/catalogfold"
 	"rommeta/internal/dat"
 	"rommeta/internal/platformnames"
 )
@@ -22,6 +24,8 @@ func runDAT(args []string) error {
 		return runDATImport(args[1:])
 	case "plan":
 		return runDATPlan(args[1:])
+	case "disc-sets":
+		return runDATDiscSets(args[1:])
 	default:
 		return fmt.Errorf("unknown dat command: %s", args[0])
 	}
@@ -38,6 +42,7 @@ func runDATImportCommand(args []string, requireArcade bool) error {
 	}
 	options := dat.ArcadeOptions{ImportOptions: dat.ImportOptions{DataRoot: "."}, Fold: true}
 	var path, arcadeOption string
+	var history bool
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if isHelpArg(arg) {
@@ -47,6 +52,9 @@ func runDATImportCommand(args []string, requireArcade bool) error {
 		switch arg {
 		case "--apply":
 			options.Apply = true
+			continue
+		case "--history":
+			history = true
 			continue
 		case "--offline":
 			options.Offline = true
@@ -65,7 +73,7 @@ func runDATImportCommand(args []string, requireArcade bool) error {
 		}
 		key, value, hasValue := strings.Cut(arg, "=")
 		switch key {
-		case "--data-root", "--platform", "--member", "--classifications", "--platform-map", "--sets", "--report":
+		case "--data-root", "--platform", "--member", "--classifications", "--platform-map", "--sets", "--report", "--schema", "--review":
 		default:
 			return fmt.Errorf("unknown option: %s", key)
 		}
@@ -86,6 +94,13 @@ func runDATImportCommand(args []string, requireArcade bool) error {
 			options.PlatformOverride = platformnames.ResolveCLI(value)
 		case "--member":
 			options.MemberPath = value
+		case "--schema":
+			if value != "1" && value != "2" {
+				return fmt.Errorf("--schema requires 1 or 2")
+			}
+			options.Schema, _ = strconv.Atoi(value)
+		case "--review":
+			options.ReviewPath = value
 		case "--classifications":
 			options.ClassificationPath = value
 			arcadeOption = key
@@ -114,6 +129,12 @@ func runDATImportCommand(args []string, requireArcade bool) error {
 		return err
 	}
 	if requireArcade || format == "mame-listxml" {
+		if options.ReviewPath != "" {
+			return fmt.Errorf("--review does not support MAME listxml")
+		}
+		if history {
+			return fmt.Errorf("history cannot cover an initial MAME snapshot and bindings import")
+		}
 		if options.PlatformOverride != "" && !strings.EqualFold(options.PlatformOverride, "Arcade") {
 			return fmt.Errorf("MAME games use the shared Arcade catalog; --platform cannot override arcade hardware routing")
 		}
@@ -127,8 +148,18 @@ func runDATImportCommand(args []string, requireArcade bool) error {
 	options.Progress = func(snapshot dat.ImportProgress) {
 		progress.UpdateTask("dat import", snapshot.Stage, snapshot.Current, snapshot.Total, snapshot.Item)
 	}
+	var recording catalogfold.MutationResult
+	options.Prepare = func(_ string, schema int) (dat.PlatformStage, error) {
+		return catalogfold.ImportStage(context.Background(), options.DataRoot, "cli", schema, options.Apply, history, func(r catalogfold.MutationResult) { recording = r }), nil
+	}
 	result, err := dat.Import(path, options.ImportOptions)
 	progress.Done()
+	if history && (err == nil || recording.Published) && len(result.Changes.Conflicts) == 0 {
+		printDATRecording(recording, options.Apply)
+		if options.Apply && !recording.Published {
+			result.WrittenFileCount = 0
+		}
+	}
 	if err != nil {
 		if len(result.Changes.Conflicts) > 0 {
 			printDATImportResult(result)
@@ -137,6 +168,17 @@ func runDATImportCommand(args []string, requireArcade bool) error {
 	}
 	printDATImportResult(result)
 	return nil
+}
+
+func printDATRecording(r catalogfold.MutationResult, apply bool) {
+	printHistoryCost(r.Platform, r.Cost)
+	if r.Published {
+		fmt.Println("History transaction", r.ID)
+	} else if apply {
+		fmt.Println("No physical changes to record.")
+	} else {
+		fmt.Println("Keep --history when adding --apply to record this operation.")
+	}
 }
 
 func runDATPlan(args []string) error {
@@ -226,6 +268,10 @@ func renderDATImportResult(result dat.ImportResult, color bool) string {
 	renderDATContentDetails(&b, result.Plan, color)
 	renderDATImportSamples(&b, result, color)
 	renderDATArcadeNote(&b, result.Plan, color)
+	if result.Schema == 2 && result.DiscSets.Added+result.DiscSets.Held > 0 {
+		fmt.Fprintln(&b, "DAT disc candidates before applying existing membership and owner decisions")
+	}
+	renderDiscSetReport(&b, result.DiscSets)
 	fmt.Fprintln(&b)
 	if len(result.Changes.Conflicts) > 0 {
 		fmt.Fprintf(&b, "%s: %s; no catalog files were changed\n",
@@ -309,6 +355,19 @@ func renderDATCatalogDetails(b *strings.Builder, result dat.ImportResult, color 
 	countLabel := "generated"
 	if result.Changes.Action == "merge" {
 		countLabel = "incoming"
+	}
+	if result.Schema == 2 {
+		countLabel = "planned catalog"
+		datField(b, "schema", "2 (native)", color)
+		if len(result.Changes.Conflicts) > 0 {
+			return
+		}
+		datField(b, "inventory", strings.Join([]string{
+			formatDATNoun(result.EditionCount, "edition", "editions"),
+			formatDATNoun(result.DiscCount, "disc", "discs"),
+			formatDATNoun(result.VariantCount, "variant", "variants"),
+			formatDATNoun(result.MediaMoveCount, "media move", "media moves"),
+		}, ", "), color)
 	}
 	fmt.Fprintf(b, "  %s: %s, %s, %s\n",
 		datLabel(countLabel, color),
@@ -497,26 +556,32 @@ func printDATUsage() {
 	fmt.Println(`rom-meta dat inspects DAT/XML files and can generate platform catalogs.
 
 Usage:
-  rom-meta dat import <dat-file-or-zip> [--data-root <root>] [--platform <name>] [--member <zip-member>] [--apply]
+  rom-meta dat import <dat-file-or-zip> [--data-root <root>] [--platform <name>] [--member <zip-member>] [--schema 1|2] [--review <yaml>] [--history] [--apply]
   rom-meta dat plan <dat-file-or-zip> [--platform <name>] [--member <zip-member>] [--sample-limit <n>]
+  rom-meta dat disc-sets [--data-root <root>] [--platform <name>] [--history] [--apply]
 
 Commands:
   arcade  Compatibility alias for MAME imports; prefer dat import.
   import  Detect the DAT format and write a catalog only with --apply.
-  plan    Inspect a DAT read-only and print the import plan.`)
+  plan       Inspect a DAT read-only and print the import plan.
+  disc-sets  Plan or backfill optical disc sets in the existing catalog.`)
 }
 
 func printDATImportUsage() {
 	fmt.Println(`rom-meta dat import detects the DAT format and builds a local catalog.
 
 Usage:
-  rom-meta dat import <dat-file-or-zip> [--data-root <root>] [--platform <name>] [--member <zip-member>] [--apply]
+  rom-meta dat import <dat-file-or-zip> [--data-root <root>] [--platform <name>] [--member <zip-member>] [--schema 1|2] [--review <yaml>] [--history] [--apply]
 
 Options:
   --data-root <root>   Data root containing platforms/ (default: current directory).
   --platform <name>    Override the platform name detected from the DAT header.
   --member <path>      Select a DAT/XML member inside a ZIP by path or unique basename.
   --apply              Create or merge into the platform. Without this flag, the command is a dry run.
+  --schema 1|2         New platforms use v2. Refresh keeps the existing schema.
+  --review <yaml>      Reviewed editions and variants for ordinary v2 DAT imports.
+  --history            Preview local history cost or record an ordinary DAT import on apply.
+                       MAME snapshot imports do not support history.
   --offline            Disable support-data downloads.
 
 MAME options (official listxml is detected automatically):

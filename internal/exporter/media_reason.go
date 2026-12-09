@@ -55,7 +55,9 @@ func explainMediaChoice(ctx context.Context, root, role string, rule Rule, regio
 		reason.Variant = selected.variant
 	}
 	scope := "Shared game artwork."
-	if selected.fromRelease != "" {
+	if selected.fromDisc != "" {
+		scope = "Artwork from local disc " + selected.fromDisc + "."
+	} else if selected.fromRelease != "" {
 		scope = "Artwork stored for edition: " + selected.fromRelease + "."
 		if selected.fromRelease != release {
 			scope = "Artwork borrowed from edition: " + selected.fromRelease + "."
@@ -100,7 +102,11 @@ func explainMediaChoice(ctx context.Context, root, role string, rule Rule, regio
 			switch dimension {
 			case "scope":
 				reason.Summary = "Edition-specific artwork is preferred to shared artwork."
-				if selected.fromRelease == "" {
+				if selected.fromDisc != "" {
+					reason.Summary = "Artwork for the selected disc takes priority."
+				} else if other.fromDisc != "" {
+					reason.Summary = "Release artwork takes priority over disc artwork."
+				} else if selected.fromRelease == "" {
 					reason.Summary = "Shared game artwork is preferred to borrowed edition artwork."
 				}
 			case "region":

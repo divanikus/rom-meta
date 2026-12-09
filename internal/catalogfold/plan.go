@@ -9,8 +9,10 @@ import (
 	"rommeta/internal/arcaderepair"
 	"rommeta/internal/catalogedit"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogtxn"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Plan is one bounded platform review, not a durable job. Close releases MAME staging.
@@ -20,6 +22,7 @@ type Plan struct {
 	options  Options
 	mame     *mameFoldPlan
 	manual   bool
+	discRefs *discReferences
 }
 type PlannedGroup struct {
 	ID             int               `json:"id"`
@@ -51,9 +54,12 @@ type Draft struct {
 	Confirm bool              `json:"confirm"`
 }
 type AppliedPlan struct {
-	Applied      int      `json:"applied"`
-	KeptSeparate int      `json:"kept_separate"`
-	Backups      []string `json:"backups,omitempty"`
+	Cost          *MutationCost `json:"cost,omitempty"`
+	OperationID   string        `json:"operation_id,omitempty"`
+	TransactionID string        `json:"transaction_id,omitempty"`
+	Applied       int           `json:"applied"`
+	KeptSeparate  int           `json:"kept_separate"`
+	Backups       []string      `json:"backups,omitempty"`
 }
 
 func (p *Plan) Close() {
@@ -62,12 +68,22 @@ func (p *Plan) Close() {
 		p.mame = nil
 	}
 }
-func groupDocument(root string, g Group, regions regionRules) ([]byte, error) {
-	games, err := readGroup(root, g)
+func groupDocument(root string, g *Group, regions regionRules) ([]byte, error) {
+	games, err := readGroup(root, *g)
 	if err != nil {
 		return nil, err
 	}
-	return renderGroupDocument(games, regions, g)
+	if native, err := nativeGroup(games); err != nil {
+		return nil, err
+	} else if native {
+		data, _, err := mergeNative(games, *g)
+		return data, err
+	}
+	data, err := renderGroupDocument(games, regions, *g)
+	if err != nil {
+		return nil, err
+	}
+	return preserveDiscReferences(data, games, g)
 }
 func readGroup(root string, g Group) ([]catalogGame, error) {
 	var games []catalogGame
@@ -306,10 +322,22 @@ func (p *Plan) evaluate(pg *PlannedGroup) {
 			err = fmt.Errorf("%s", reason)
 		} else {
 			g.FileChanges = changes
-			if pg.NeedsIdentity && !g.ReviewAccepted {
+			if p.discRefs == nil {
+				p.discRefs = &discReferences{path: filepath.Dir(games[0].Path)}
+			}
+			g.discRefs = p.discRefs
+			native, e := nativeGroup(games)
+			if e != nil {
+				err = e
+			} else if native {
+				data, _, err = mergeNative(games, *g)
+			} else if pg.NeedsIdentity && !g.ReviewAccepted {
 				data, err = mergedDocument(games, p.regions(), g.Edits)
 			} else {
 				data, err = renderGroupDocument(games, p.regions(), *g)
+			}
+			if err == nil && !native {
+				data, err = preserveDiscReferences(data, games, g)
 			}
 		}
 	}
@@ -447,7 +475,47 @@ func (p *Plan) Apply(ctx context.Context, decisions []Decision) (AppliedPlan, er
 }
 
 func (p *Plan) ApplyWithBackup(ctx context.Context, decisions []Decision, keepBackup bool) (AppliedPlan, error) {
+	return p.ApplyOperation(ctx, decisions, keepBackup, catalogtxn.NewID())
+}
+
+// ApplyOperation groups independent platform publications under one caller's operation.
+func (p *Plan) ApplyOperation(ctx context.Context, decisions []Decision, keepBackup bool, operationID string) (AppliedPlan, error) {
+	return p.ApplyOperationWithHistory(ctx, decisions, keepBackup, operationID, p.options.History)
+}
+
+// ValidateHistory is also called for every selected platform before any web batch publishes.
+func (p *Plan) ValidateHistory(decisions []Decision) error {
+	for _, d := range decisions {
+		if d.ID < 0 || d.ID >= len(p.Groups) {
+			return fmt.Errorf("invalid fold group")
+		}
+		if p.Groups[d.ID].Group.NativeDigest != "" && (p.Platform != "Arcade" || p.mame == nil || p.mame.work == "") {
+			return fmt.Errorf("missing MAME binding review")
+		}
+	}
+	return nil
+}
+
+func (p *Plan) ApplyOperationWithHistory(ctx context.Context, decisions []Decision, keepBackup bool, operationID string, history bool) (AppliedPlan, error) {
+	return p.runOperation(ctx, decisions, keepBackup, operationID, history, false)
+}
+
+func (p *Plan) PreviewHistory(ctx context.Context, decisions []Decision) (MutationCost, error) {
+	result, err := p.runOperation(ctx, decisions, false, "", true, true)
+	if result.Cost == nil {
+		return MutationCost{}, err
+	}
+	return *result.Cost, err
+}
+
+func (p *Plan) runOperation(ctx context.Context, decisions []Decision, keepBackup bool, operationID string, history, preview bool) (AppliedPlan, error) {
+	started := time.Now()
 	result := AppliedPlan{}
+	if history {
+		if err := p.ValidateHistory(decisions); err != nil {
+			return result, err
+		}
+	}
 	if len(decisions) == 0 {
 		return result, fmt.Errorf("select groups to apply")
 	}
@@ -464,25 +532,32 @@ func (p *Plan) ApplyWithBackup(ctx context.Context, decisions []Decision, keepBa
 			ordinary = append(ordinary, d)
 		}
 	}
-	// Ordinary groups share one existing platform transaction, with an external
-	// writer/stale check before the swap. MAME retains its binding-aware transaction.
-	if len(ordinary) > 0 {
-		platformPath := filepath.Join(p.options.DataRoot, "platforms", p.Platform)
-		before, err := stampTree(platformPath)
-		if err != nil {
-			return result, err
+	// A recorded fold includes native groups in the same transaction.
+	// Without recording, native groups keep their separate binding-aware apply.
+	if len(ordinary) > 0 || history && len(targets) > 0 {
+		var tx *platformTransaction
+		var err error
+		scope := cardScope{}
+		for _, d := range ordinary {
+			scope.group(p.Groups[d.ID].Group)
 		}
-		tx, err := beginPlatformTransaction(p.options.DataRoot, p.Platform)
+		if len(targets) > 0 {
+			scope.arcade(p.mame, targets)
+		}
+		tx, err = scopedFold(ctx, p.options.DataRoot, p.Platform, "web", operationID, !preview, keepBackup, scope)
 		if err != nil {
 			return result, err
 		}
 		defer tx.abort()
+		tx.history = history
+		stagedRefs := &discReferences{path: filepath.Join(tx.root, "platforms", p.Platform)}
 		for _, d := range ordinary {
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
 			pg := p.Groups[d.ID]
 			g := pg.Group
+			g.discRefs = stagedRefs
 			for _, member := range pg.Members {
 				if err := verifyReviewedMember(tx.root, p.Platform, member); err != nil {
 					return result, err
@@ -491,6 +566,9 @@ func (p *Plan) ApplyWithBackup(ctx context.Context, decisions []Decision, keepBa
 			if d.Action == "separate" {
 				if err := ignoreGroupEvidence(tx.root, &g); err != nil {
 					return result, err
+				}
+				if g.Skipped {
+					continue
 				}
 			} else {
 				if len(g.MetadataConflicts) > 0 {
@@ -503,30 +581,42 @@ func (p *Plan) ApplyWithBackup(ctx context.Context, decisions []Decision, keepBa
 					return result, fmt.Errorf("group no longer ready: %s", g.SkipReason)
 				}
 			}
+			tx.describeFold(g)
 		}
-		after, err := stampTree(platformPath)
-		if err != nil || after != before {
-			return result, fmt.Errorf("catalog changed during apply; rebuild the plan")
+		if history && len(targets) > 0 {
+			if err := tx.stageMAME(p.mame, targets); err != nil {
+				return result, err
+			}
 		}
-		if err := ctx.Err(); err != nil {
+		if preview {
+			cost, err := tx.estimate(started)
+			result.Cost = &cost
 			return result, err
 		}
-		err = tx.commit(keepBackup)
+		if len(tx.changes.Actions) > 0 {
+			err = tx.commit(keepBackup)
+		}
 		if tx.backupPath != "" {
 			result.Backups = append(result.Backups, tx.backupPath)
+		}
+		if tx.published {
+			result.OperationID, result.TransactionID = operationID, tx.changes.ID
+			for _, action := range tx.changes.Actions {
+				if action.Kind == "merge" || action.Kind == "mame" {
+					result.Applied++
+				} else {
+					result.KeptSeparate++
+				}
+			}
 		}
 		if err != nil {
 			return result, err
 		}
-		for _, d := range ordinary {
-			if d.Action == "merge" {
-				result.Applied++
-			} else {
-				result.KeptSeparate++
-			}
-		}
 	}
-	if len(targets) > 0 {
+	if len(targets) > 0 && !history {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		backup, err := arcaderepair.ApplySelected(p.options.DataRoot, filepath.Join(p.mame.work, "review", "review.json"), targets, keepBackup)
 		if backup != "" {
 			result.Backups = append(result.Backups, backup)

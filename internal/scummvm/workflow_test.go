@@ -14,7 +14,9 @@ import (
 	"testing"
 
 	"rommeta/internal/catalog"
+	"rommeta/internal/catalogmodel"
 	"rommeta/internal/emumovies"
+	"rommeta/internal/enrichment"
 	"rommeta/internal/launchbox"
 	"rommeta/internal/platformnames"
 	"rommeta/internal/screenscraper"
@@ -29,7 +31,7 @@ func TestScummVMMetadataArtworkVideoWorkflow(t *testing.T) {
 	if _, err := store.Init(options.DataRoot, store.InitOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	options.Apply = true
+	options.Apply, options.Schema = true, 1
 	if _, err := Import(options); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +141,7 @@ func TestScummVMMetadataArtworkVideoWorkflow(t *testing.T) {
 	if err != nil || repeat.DownloadedFileCount != 0 || repeat.ExistingFileCount != 1 || ftp.downloads != 1 {
 		t.Fatalf("video resume: %+v %v", repeat, err)
 	}
-	cards, err := readExisting(filepath.Join(options.DataRoot, "platforms", Platform))
+	cards, err := readExistingGames(filepath.Join(options.DataRoot, "platforms", Platform))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +159,44 @@ func TestScummVMMetadataArtworkVideoWorkflow(t *testing.T) {
 	if err != nil || len(issues) != 0 {
 		t.Fatalf("enriched catalog invalid: %+v %v", issues, err)
 	}
+
+	t.Run("native fetch", func(t *testing.T) {
+		v2 := savedOptions(t, "scumm:tentacle Day of the Tentacle\n")
+		v2.Apply = true
+		if _, err := store.Init(v2.DataRoot, store.InitOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"sources.yaml": config, "secrets.yaml": secrets} {
+			if err := os.WriteFile(filepath.Join(v2.DataRoot, "config", name), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Import(v2); err != nil {
+			t.Fatal(err)
+		}
+		sources, err := store.LoadSources(v2.DataRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := enrichment.Job{Type: "metadata", Source: "screenscraper"}
+		fetch := enrichment.Options{DataRoot: v2.DataRoot, Platform: Platform, PlatformRegistry: &registry, Apply: true}
+		result, err := enrichment.Run(job, fetch, sources, nil)
+		if err != nil || result.(screenscraper.ImportResult).MatchedGameCount != 1 {
+			t.Fatalf("native fetch: %+v %v", result, err)
+		}
+		cards, err := catalogmodel.ReadNativePlatform(filepath.Join(v2.DataRoot, "platforms", Platform))
+		if err != nil || len(cards) != 1 {
+			t.Fatalf("invalid enriched v2 catalog: %+v %v", cards, err)
+		}
+		edition, release, ok := cards[0].Default()
+		if !ok || len(cards[0].Game.Editions[edition].Sources["screenscraper"].Matches) != 1 || cards[0].Game.Editions[edition].Releases[release].ScummVM == nil {
+			t.Fatalf("native fetch lost provenance or did not record an edition match: %+v", cards[0])
+		}
+		replay, err := Import(v2)
+		if err != nil || replay.WrittenFiles != 0 {
+			t.Fatalf("ScummVM replay rewrote native provider metadata: %+v %v", replay, err)
+		}
+	})
 }
 
 type scummVMFTP struct{ downloads int }

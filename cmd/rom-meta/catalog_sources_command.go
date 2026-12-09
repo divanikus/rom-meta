@@ -33,6 +33,18 @@ func runCatalog(args []string) error {
 		return runCatalogSplit(args[1:])
 	case "fold":
 		return runCatalogFold(args[1:])
+	case "migrate":
+		return runCatalogMigrate(args[1:])
+	case "edition-apply":
+		return runCatalogEditionApply(args[1:])
+	case "disc-apply":
+		return runCatalogDiscApply(args[1:])
+	case "disc-review":
+		return runCatalogDiscReview(args[1:])
+	case "inspect":
+		return runCatalogInspect(args[1:])
+	case "history":
+		return runCatalogHistory(args[1:])
 	case "backups":
 		return runCatalogBackups(args[1:])
 	default:
@@ -134,6 +146,10 @@ func runCatalogPruneEmpty(args []string) error {
 	return nil
 }
 
+func printHistoryCost(platform string, c catalogfold.MutationCost) {
+	fmt.Printf("Local history (%s): %d changed bytes, %d new, %d reused, %d staged, %d peak bytes, %d ms\n", platform, c.ChangedBytes, c.NewBytes, c.ReusedBytes, c.StageBytes, c.PeakBytes, c.ElapsedMS)
+}
+
 func runCatalogFold(args []string) error {
 	if len(args) > 0 && isHelpArg(args[0]) {
 		printCatalogFoldUsage()
@@ -160,6 +176,8 @@ func runCatalogFold(args []string) error {
 			if strings.TrimSpace(options.ReviewPlan) == "" {
 				return fmt.Errorf("--review-plan requires a value")
 			}
+		case arg == "--history":
+			options.History = true
 		case arg == "--keep-backup":
 			options.KeepBackup = true
 		case arg == "--editions-only":
@@ -232,6 +250,9 @@ func runCatalogFold(args []string) error {
 			options.PlatformRegionPriority[resolved] = platformConfig.RegionPriority
 		}
 	}
+	if options.History {
+		fmt.Fprintln(os.Stderr, historyCoverage)
+	}
 	if !details && !interactive {
 		fmt.Print(renderCatalogFoldStartHint(details, outputColorEnabled(os.Stdout)))
 	}
@@ -269,6 +290,12 @@ func runCatalogFold(args []string) error {
 			platformProgress.Done()
 		}
 		fmt.Print(renderCatalogFoldPlatformResult(platformResult, options.Apply, interactive, outputColorEnabled(os.Stdout)))
+		if platformResult.HistoryCost != nil {
+			printHistoryCost(platformResult.Platform, *platformResult.HistoryCost)
+		}
+		if options.History && platformResult.TransactionID != "" {
+			fmt.Println("History transaction", platformResult.TransactionID)
+		}
 		platformProgress = nil
 		currentPlatform = ""
 	}
@@ -279,6 +306,9 @@ func runCatalogFold(args []string) error {
 		setupProgress.Done()
 	}
 	if err != nil {
+		if result.AppliedGroupCount > 0 || result.IgnoredGroupCount > 0 {
+			return fmt.Errorf("fold stopped after saving %d merged groups and %d keep-separate decisions: %w", result.AppliedGroupCount, result.IgnoredGroupCount, err)
+		}
 		return err
 	}
 	printCatalogFoldResult(result, details)
@@ -817,6 +847,9 @@ func renderCatalogFoldGroupDetails(b *strings.Builder, group catalogfold.Group, 
 		fmt.Fprintf(b, "  reason: %s\n", group.SkipReason)
 	} else if group.HoldReason != "" {
 		fmt.Fprintf(b, "  held: %s\n", group.HoldReason)
+	}
+	for _, change := range group.DiscSetChanges {
+		fmt.Fprintf(b, "  disc set: %s\n", change)
 	}
 	for _, change := range group.FileChanges {
 		if change.Action == "relocate" || change.Action == "deduplicate" {

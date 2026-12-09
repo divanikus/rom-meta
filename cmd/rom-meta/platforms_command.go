@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"rommeta/internal/catalogaccess"
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/exportclient"
 	"rommeta/internal/exporter"
@@ -118,6 +119,13 @@ func runPlatformsList(args []string) error {
 	}
 	if options.Format != "text" && options.Format != "yaml" && options.Format != "json" {
 		return fmt.Errorf("--format must be text, yaml or json")
+	}
+	if options.API == "" {
+		release, err := catalogaccess.Read(options.DataRoot)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	result, err := buildPlatformList(options)
 	if err != nil {

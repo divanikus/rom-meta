@@ -330,3 +330,64 @@ func TestWebExportWithNoRecognizedGamesCanReviewAndApply(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeManualExportReview(t *testing.T) {
+	s, _, d := webExportFixture(t, "es-de")
+	dir := filepath.Join(s.root, "platforms", "n64")
+	writeEnrichmentFixture(t, filepath.Join(dir, "_platform.yaml"), "schema_version: 2\nname: Nintendo 64\n")
+	writeEnrichmentFixture(t, filepath.Join(dir, "Orbit", "game.yaml"), `schema_version: 2
+title: Orbit
+default_edition: base
+editions:
+  base:
+    releases: {USA: {}}
+  plus:
+    title: Orbit Plus
+    releases: {USA: {}}
+variants:
+  Fan: {kind: translation, title: Orbit Fan, based_on: {edition: plus, release: USA}}
+`)
+	writeEnrichmentFixture(t, filepath.Join(dir, "Orbit", "fingerprints.yaml"), `schema_version: 2
+items:
+  - {edition: base, release: USA, file: {name: Orbit.z64}}
+  - {edition: plus, release: USA, file: {name: Orbit.z64}}
+  - {variant: Fan, file: {name: Translation.z64}}
+`)
+	writeEnrichmentFixture(t, filepath.Join(d.ROMRoot, "Translation.z64"), "synthetic translation")
+	op := webExportPlan(t, s, d)
+	op = waitImport(t, s, op.ID, "ready")
+	var bindings []exportjob.ManualBinding
+	for _, issue := range op.Export.Totals.Issues {
+		if !issue.CanBind {
+			t.Fatal(issue)
+		}
+		options, status := matchOptions(t, s, op, issue.ID, "platforms/n64/Orbit")
+		if status != 200 || options.Target == nil || len(options.Target.Editions) != 2 || len(options.Target.Variants) != 1 || len(options.Target.Releases) != 0 {
+			t.Fatal(status, options)
+		}
+		for _, suggestion := range issue.Suggestions {
+			if suggestion.Edition == "base" {
+				continue
+			}
+			bindings = append(bindings, exportjob.ManualBinding{ID: issue.ID, ManualMatch: exporter.ManualMatch{Game: suggestion.Game, Edition: suggestion.Edition, Release: suggestion.Release, Variant: suggestion.Variant, GameRevision: options.Target.GameRevision}})
+		}
+	}
+	if len(bindings) != 2 {
+		t.Fatal(bindings, op.Export.Totals.Issues)
+	}
+	before := exportFiles(t, dir)
+	w, _ := catalogCall(t, s, "/api/export/review", exportReviewRequest{ID: op.ID, Revision: op.Revision, Bindings: bindings})
+	if w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	revised := waitImport(t, s, op.ID, "ready")
+	for _, b := range bindings {
+		_, r, ok := exportReviewInput(revised.exportJob, b.ID)
+		if !ok || r.MatchedBy != "manual" || r.Edition != "plus" || r.Variant != b.Variant || r.Release != b.Release {
+			t.Fatalf("binding %+v record %+v", b, r)
+		}
+	}
+	if !reflect.DeepEqual(before, exportFiles(t, dir)) {
+		t.Fatal("manual review wrote catalog data")
+	}
+}

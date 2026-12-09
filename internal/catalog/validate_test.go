@@ -51,9 +51,11 @@ releases:
 
 func TestMediaSourceNameUsesFinalSourceSuffixAfterAttributes(t *testing.T) {
 	tests := map[string]string{
-		"box-front-02.europe.launchbox.jpg":     "launchbox",
-		"gameplay-video.usa.emumovies.mp4":      "emumovies",
-		"box-front.north-america.launchbox.png": "launchbox",
+		"box-front-02.europe.launchbox.jpg":        "launchbox",
+		"gameplay-video.usa.emumovies.mp4":         "emumovies",
+		"box-front.north-america.launchbox.png":    "launchbox",
+		"title-screen.north-america.launchbox.gif": "launchbox",
+		"banner.australia.emumovies.gif":           "emumovies",
 	}
 	for name, want := range tests {
 		if got := mediaSourceName(name); got != want {
@@ -61,6 +63,33 @@ func TestMediaSourceNameUsesFinalSourceSuffixAfterAttributes(t *testing.T) {
 		}
 		if !isAllowedMediaName(name) {
 			t.Errorf("isAllowedMediaName(%q) = false", name)
+		}
+	}
+}
+
+func TestValidateSourceGIF(t *testing.T) {
+	root := t.TempDir()
+	platform := filepath.Join(root, "platforms", "Console")
+	card := filepath.Join(platform, "Orbit")
+	writeFile(t, filepath.Join(platform, "_catalog.yaml"), "schema_version: 0\n")
+	writeFile(t, filepath.Join(platform, "_platform.yaml"), "name: Console\n")
+	writeFile(t, filepath.Join(card, "game.yaml"), "title: Orbit\nreleases: {retail: {}}\n")
+	writeFile(t, filepath.Join(card, "fingerprints.yaml"), "items: []\n")
+	writeFile(t, filepath.Join(card, "media", "banner.usa.emumovies.gif"), "GIF89a")
+	writeFile(t, filepath.Join(card, "media", "retail", "title-screen.europe.launchbox.gif"), "GIF89a")
+	policy := filepath.Join(root, "source-policies.yaml")
+	writeFile(t, policy, "sources:\n  emumovies: {media: {redistributable: false}}\n")
+	issues, err := Validate(root)
+	if err != nil || len(issues) != 1 || !strings.Contains(issues[0].Message, "missing source policy for source \"launchbox\"") {
+		t.Fatal(issues, err)
+	}
+	writeFile(t, policy, "sources:\n  emumovies: {media: {redistributable: false}}\n  launchbox: {media: {redistributable: false}}\n")
+	if issues, err = Validate(root); err != nil || len(issues) != 0 {
+		t.Fatal(issues, err)
+	}
+	for _, name := range []string{"banner.gif", "video.gif", "banner.usa.emumovies.gif.exe", "bad name.usa.emumovies.gif"} {
+		if isAllowedMediaName(name) {
+			t.Fatalf("unexpected valid media name %q", name)
 		}
 	}
 }
@@ -260,5 +289,19 @@ func TestValidateFoldMediaRetainsNormalChecks(t *testing.T) {
 				t.Fatalf("expected %q, got %#v", test.want, issues)
 			}
 		})
+	}
+}
+
+func TestValidateUnderscoreCard(t *testing.T) {
+	root := t.TempDir()
+	platform := filepath.Join(root, "platforms", "Console")
+	writeFile(t, filepath.Join(platform, "_catalog.yaml"), "schema_version: 0\n")
+	writeFile(t, filepath.Join(platform, "_platform.yaml"), "name: Console\n")
+	writeFile(t, filepath.Join(platform, "_service", "notes.txt"), "internal")
+	writeFile(t, filepath.Join(platform, "_Orbit", "game.yaml"), "title: [\n")
+	var last ValidateProgress
+	issues, err := ValidateWithOptions(root, ValidateOptions{Progress: func(p ValidateProgress) { last = p }})
+	if err != nil || len(issues) == 0 || !strings.Contains(issues[0].Path, "_Orbit") || last.Total != 1 || last.Current != 1 || last.Game != "_Orbit" {
+		t.Fatalf("issues %v, err %v, progress %+v", issues, err, last)
 	}
 }

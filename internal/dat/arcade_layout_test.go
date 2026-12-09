@@ -13,7 +13,7 @@ import (
 func TestArcadeSharedCatalogIdentityAndPartialImport(t *testing.T) {
 	input, classes := arcadeFixture(t)
 	root := t.TempDir()
-	options := ArcadeOptions{ImportOptions: ImportOptions{DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true, Sets: []string{"sf2ua"}}
+	options := ArcadeOptions{ImportOptions: ImportOptions{Schema: 1, DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true, Sets: []string{"sf2ua"}}
 	first, err := ImportArcade(input, options)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func TestArcadeSharedCatalogRejectsLayoutOverride(t *testing.T) {
 func TestArcadeSharedFamilyReassignmentRequiresReview(t *testing.T) {
 	input, classes := arcadeFamilyFixture(t)
 	root := t.TempDir()
-	options := ArcadeOptions{ImportOptions: ImportOptions{DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true, Sets: []string{"emeralda"}}
+	options := ArcadeOptions{ImportOptions: ImportOptions{Schema: 1, DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true, Sets: []string{"emeralda"}}
 	before, err := ImportArcade(input, options)
 	if err != nil {
 		t.Fatal(err)

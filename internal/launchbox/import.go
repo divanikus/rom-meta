@@ -3,6 +3,7 @@ package launchbox
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
@@ -35,7 +36,8 @@ import (
 
 // ImportOptions controls LaunchBox metadata snapshot enrichment.
 type ImportOptions struct {
-	VerifyPlatform   bool // Resolve provider identity before any game lookup or write.
+	VerifyPlatform   bool   // Resolve provider identity before any game lookup or write.
+	CatalogRoot      string // Optional isolated catalog. Credentials, caches and reports stay under DataRoot.
 	DataRoot         string
 	ZipPath          string
 	Platform         string
@@ -202,7 +204,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 		if err != nil {
 			return err
 		}
-		catalogPlatforms, err := catalogPlatformNames(dataRoot, options.Platform)
+		catalogPlatforms, err := catalogPlatformNames(cmp.Or(options.CatalogRoot, dataRoot), options.Platform)
 		if err != nil {
 			return err
 		}
@@ -251,7 +253,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 			progress(snapshot)
 		}
 	})
-	platformCount, gameCount, err := streamCatalogGames(dataRoot, options.Platform, "launchbox", options.ForceOverwrite, streamProgress, func(game catalogGame) error {
+	platformCount, gameCount, err := streamCatalogGames(cmp.Or(options.CatalogRoot, dataRoot), options.Platform, "launchbox", options.ForceOverwrite, streamProgress, func(game catalogGame) error {
 		if !options.ForceOverwrite && catalogcache.HasSource(game.Sources, "launchbox") {
 			result.SkippedExistingCount++
 			return nil

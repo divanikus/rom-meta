@@ -16,6 +16,40 @@ Variants can link only to their containing game: omit `based_on` and use a
 reviewed original-game association. Exact release/variant parents remain optional.
 See [game-only catalog records](catalog-variants.md#catalog-records).
 
+## Native v2 catalogs
+
+Discovery, collection and staging read both [schema 2](catalog-v2.md) and
+legacy cards. They retain the source platform's schema. The links manifest
+still uses `schema_version: 1`. Its optional `variant.edition` qualifies an
+official release. For example, a links entry can contain this fragment.
+
+```json
+"variant": {
+  "key": "English translation",
+  "kind": "translation",
+  "edition": "ultimate",
+  "based_on": "USA"
+}
+```
+
+Staging writes `based_on: {edition: ultimate, release: USA}` under that
+variant. An unqualified release key must have exactly one owner. A reviewed
+parent variant uses `based_on: {variant: ...}` in YAML. Leave both manifest
+fields out for a game-only association. A new game with only derivative
+outputs starts with `editions: {}`. Dependencies on companion cards must
+resolve within the selected output.
+
+Automatic v2 keys start with the output title or filename stem. Collisions
+use version, author and languages, then a short digest only for distinct,
+comparable hashes. Explicit reviewed keys remain unchanged. Collection
+checks published base hashes against the selected edition and release.
+A filename hint supplies no hash evidence. This helper still requires a
+verified or published modified output. If a v2 card has no fingerprint
+document, use an empty string for its expected SHA-256. Staging checks
+that it remains absent before creating the first register in the output.
+The source stays read-only, including packed cards. With `--history` the
+new output records one creation transaction per selected platform.
+
 ## Run the standalone helper
 
 Extract a `prepare-variants-<version>-windows-amd64.zip` helper package into a
@@ -421,6 +455,27 @@ The helper validates staging with the same catalog validator before publishing
 the output directory. A failed temporary stage remains available for diagnosis.
 One identical `--apply` repeat verifies the saved receipt and file hashes and
 returns `unchanged`. Changed or unrelated output directories are refused.
+
+### Optional local history
+
+Add `--history` to the staging preview and repeat with `--apply` to record the
+creation of each selected platform **inside the new sparse catalog**. The option
+is off by default and applies to staging from reviewed links or a workspace.
+Discovery, review and link collection do not create catalog transactions.
+
+The history preview temporarily materializes one platform at a time to check
+the payloads and estimate space. Allow scratch space for the largest platform.
+An unsupported payload blocks recorded staging. The output receipt and
+optional report include platform costs and, after publication, transaction IDs.
+Creating a new platform has no previous payload to store. Its first undo
+records those files for redo.
+
+Inspect [local history](catalog-backups.md#local-history) with the normal
+RomMeta CLI, using the **output** as the data root. Undo removes one staged
+platform. Shared source policies and the original preparation receipt remain.
+An identical helper run after undo will fail because the receipt's files
+are missing. Redo the platform or choose a new output folder. Repeating with
+`--history` cannot retrofit a previous unrecorded output.
 
 This helper writes only staging. Keep any eventual production merge separate,
 coordinate it with catalog writers and recheck the current catalog before merging.

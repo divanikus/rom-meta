@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"rommeta/internal/catalogfold"
 	"rommeta/internal/emumovies"
 	"rommeta/internal/enrichment"
 	"rommeta/internal/fetchstate"
@@ -51,6 +52,8 @@ func runFetch(args []string) error {
 			options.LinkReview = strings.TrimPrefix(arg, "--link-review=")
 		case arg == "--refresh-relations":
 			options.RefreshRelations = true
+		case arg == "--history":
+			options.History = true
 		case arg == "--apply":
 			options.Apply = true
 		case arg == "--force-overwrite":
@@ -79,6 +82,19 @@ func runFetch(args []string) error {
 			options.Sources = appendFetchValues(options.Sources, args[i])
 		case strings.HasPrefix(arg, "--source="):
 			options.Sources = appendFetchValues(options.Sources, strings.TrimPrefix(arg, "--source="))
+		case arg == "--edition" || strings.HasPrefix(arg, "--edition="):
+			if arg == "--edition" {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+					return fmt.Errorf("--edition requires a value")
+				}
+				i++
+				options.Edition = args[i]
+			} else {
+				options.Edition = strings.TrimPrefix(arg, "--edition=")
+			}
+			if strings.TrimSpace(options.Edition) == "" {
+				return fmt.Errorf("--edition requires a value")
+			}
 		case arg == "--platform":
 			if i+1 >= len(args) {
 				return fmt.Errorf("--platform requires a value")
@@ -150,6 +166,9 @@ func runFetch(args []string) error {
 		}
 	}
 
+	if options.Edition != "" && strings.TrimSpace(options.Platform) == "" {
+		return fmt.Errorf("--edition requires one --platform")
+	}
 	config, err := store.LoadSources(options.DataRoot)
 	if err != nil {
 		return err
@@ -161,7 +180,7 @@ func runFetch(args []string) error {
 	}
 	registry.MergeAliases(config.PlatformAliases)
 	options.PlatformRegistry = &registry
-	if len(options.Sources) > 0 {
+	if len(options.Sources) > 0 && !options.History {
 		options.Platform = registry.ResolveCLI(options.Platform)
 	}
 	jobs := buildFetchJobs(options, config)
@@ -181,9 +200,26 @@ func runFetch(args []string) error {
 		return err
 	}
 
+	if options.History {
+		size, err := enrichment.HistoryStageBytes(options, jobs)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("History: one transaction per task, up to %d initial staging bytes per task. Download and recovery sizes depend on provider results. Quota, caches, configuration and reports are outside undo.\n", size)
+	}
 	jobs, err = selectFetchJobs(jobs, options, config)
 	if err != nil {
 		return err
+	}
+	if options.PlanPath != "" && (len(jobs) != 1 || jobs[0].Type == "metadata") {
+		return fmt.Errorf("--plan requires a single artwork or video job; select --platform, --source and --type")
+	}
+	if options.History {
+		for _, job := range jobs {
+			if job.Automatic && job.Platform != options.Platform {
+				return fmt.Errorf("history requires an exact platform match for %q", options.Platform)
+			}
+		}
 	}
 	printFetchHeader(config.Root, options.Platform, jobs)
 	if len(options.Sources) == 0 {
@@ -191,6 +227,10 @@ func runFetch(args []string) error {
 		if len(jobs) == 0 {
 			fmt.Println("Result: skipped; no catalog platforms to fetch")
 		}
+	}
+	if options.History && !options.Apply {
+		fmt.Println("History preview only. No provider contacted. Add --apply to fetch.")
+		return nil
 	}
 	return runFetchJobs(os.Stdout, jobs, options, config, runFetchJob)
 }
@@ -402,8 +442,21 @@ func appendFetchValues(values []string, raw string) []string {
 
 func runFetchJob(job fetchJob, options fetchOptions, config store.SourcesConfig) error {
 	progress, update := newFetchTaskProgress(job)
-	result, err := enrichment.Run(job, options, config, update)
+	var result any
+	var err error
+	var record catalogfold.MutationResult
+	if options.History {
+		result, record, err = enrichment.RunRecorded(job, options, config, update, "cli", enrichment.Run)
+	} else {
+		result, err = enrichment.Run(job, options, config, update)
+	}
 	progress.Done()
+	if record.Published {
+		c := record.Cost
+		fmt.Printf("History: %s, %d paths, %d changed bytes, %d new, %d reused, %d estimated peak, %d ms\n", record.ID, c.Paths, c.ChangedBytes, c.NewBytes, c.ReusedBytes, c.PeakBytes, c.ElapsedMS)
+	} else if options.History && err == nil {
+		fmt.Println("History: no catalog changes")
+	}
 	switch v := result.(type) {
 	case openvgdb.ImportResult:
 		if err == nil {
@@ -642,7 +695,7 @@ func printIGDBResult(result igdb.ImportResult, causes ...error) {
 		fmt.Println(row)
 	}
 	if len(result.LinkRows) > 0 {
-		fmt.Printf("Identity links: %d reviewed cards; %d pending, %d unchanged; %d written. Official queries: %d remote, %d cached. No metadata/media rescrape.\n", result.GameBundleCount, result.SelectedGameCount, result.SkippedExistingCount, result.WrittenFileCount, result.QueriedSearchCount, result.CachedSearchCount)
+		fmt.Printf("Identity links: %d review entries; %d pending, %d unchanged; %d files written. Official queries: %d remote, %d cached. No metadata/media rescrape.\n", result.GameBundleCount, result.SelectedGameCount, result.SkippedExistingCount, result.WrittenFileCount, result.QueriedSearchCount, result.CachedSearchCount)
 		return
 	}
 	fmt.Println("IGDB metadata summary")
@@ -865,7 +918,7 @@ func printFetchUsage() {
 	fmt.Println(`rom-meta fetch downloads or plans source-specific metadata, artwork, and video.
 
 Usage:
-  rom-meta fetch [--data-root <root>] [--platform <name>] [--type metadata|artwork|video] [--source <source>] [--media-type <name>] [--limit <n>] [--concurrency <n>] [--plan <path>] [--plan-format jsonl|aria2] [--apply] [--force-overwrite]
+  rom-meta fetch [--data-root <root>] [--platform <name>] [--edition <key>] [--type metadata|artwork|video] [--source <source>] [--media-type <name>] [--limit <n>] [--concurrency <n>] [--plan <path>] [--plan-format jsonl|aria2] [--apply] [--history] [--force-overwrite]
 
 Options:
   --data-root <root>       Data root containing config/ and platforms/.
@@ -875,9 +928,11 @@ Options:
   --media-type <name>      Limit EmuMovies artwork package selection to one media type.
   --limit <n>              Limit planned downloads or imported games for a trial run.
   --concurrency <n>        Override worker count for media and Hasheous metadata.
-  --plan <path>            Write a portable external downloader plan.
+  --plan <path>            Write a portable plan for one artwork or video job.
   --plan-format <format>   Plan format: jsonl or aria2.
   --apply                  Download/import instead of dry-run planning.
+  --edition <key>          Only the named edition on one native schema 2 platform.
+  --history                Record each completed task for one exact --platform. Without --apply, estimate staging offline.
   --force-overwrite        Refresh source metadata that already exists in game.yaml.
   --refresh-relations      Update only relationships on existing IGDB metadata matches.
   --refresh-links          Query reviewed known IDs; fill minimal identity links only.

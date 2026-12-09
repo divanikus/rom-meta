@@ -386,6 +386,9 @@ func discover(o options, d discoveryOptions, decisions map[string]reviewDecision
 		a, b := report.Rows[i], report.Rows[j]
 		return a.Platform+"/"+a.Name < b.Platform+"/"+b.Name
 	})
+	if err := nativeKeys(o, m); err != nil {
+		return nil, nil, nil, err
+	}
 	sort.Slice(m.Entries, func(i, j int) bool {
 		a, b := m.Entries[i], m.Entries[j]
 		return gameID(a.Platform, a.Game)+a.Variant.Key < gameID(b.Platform, b.Game)+b.Variant.Key

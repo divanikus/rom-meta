@@ -16,7 +16,7 @@ func runCatalogSplit(args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--help", "-h":
-			fmt.Println("rom-meta catalog split --data-root <root> --review-plan <json> [--details] [--apply] [--keep-backup]\nSplit explicitly reviewed content partitions, preserving releases, fingerprints and files.\nDefault is read-only preflight. Every input extra file needs an explicit target.\nUse --keep-backup to retain the original platform. Stop catalog writers before --apply.")
+			fmt.Println("rom-meta catalog split --data-root <root> --review-plan <json> [--details] [--apply] [--keep-backup] [--history]\nSplit explicitly reviewed content partitions, preserving releases, fingerprints and files.\nDefault is read-only preflight. Every input extra file needs an explicit target.\nUse --keep-backup to retain the original platform. Stop catalog writers before --apply.\nUse --history to preview the storage cost or record this split on apply. " + historyCoverage)
 			return nil
 		case "--data-root", "--review-plan":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
@@ -29,6 +29,8 @@ func runCatalogSplit(args []string) error {
 			} else {
 				options.ReviewPlan = args[i]
 			}
+		case "--history":
+			options.History = true
 		case "--keep-backup":
 			options.KeepBackup = true
 		case "--apply":
@@ -54,6 +56,9 @@ func runCatalogSplit(args []string) error {
 			fmt.Fprintf(os.Stderr, "progress: %s %d/%d | %s\n", p.Stage, p.Current, p.Total, p.Item)
 		}
 	}
+	if options.History {
+		fmt.Fprintln(os.Stderr, historyCoverage)
+	}
 	result, err := catalogfold.Split(options)
 	if err != nil {
 		return err
@@ -64,6 +69,12 @@ func runCatalogSplit(args []string) error {
 		return encoder.Encode(result)
 	}
 	fmt.Printf("Split: %s; %d reviewed cards, %d new cards; %d releases, %d fingerprints, %d files; apply=%t\n", result.Platform, result.Groups, result.NewCards, result.Releases, result.Fingerprints, result.Files, result.Apply)
+	if result.HistoryCost != nil {
+		printHistoryCost(result.Platform, *result.HistoryCost)
+	}
+	if options.History && result.TransactionID != "" {
+		fmt.Println("History transaction", result.TransactionID)
+	}
 	if result.Backup != "" {
 		fmt.Println("Backup:", result.Backup)
 	}

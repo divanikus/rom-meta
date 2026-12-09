@@ -38,7 +38,7 @@ func arcadeFamilyFixture(t *testing.T) (string, string) {
 func TestArcadeFamiliesApplyFoldAndRetainBoards(t *testing.T) {
 	input, classes := arcadeFamilyFixture(t)
 	root := t.TempDir()
-	options := ArcadeOptions{ImportOptions: ImportOptions{DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true}
+	options := ArcadeOptions{ImportOptions: ImportOptions{Schema: 1, DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true}
 	result, err := ImportArcade(input, options)
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestArcadeFamilyChangeBlocksDuplicateAcrossSnapshots(t *testing.T) {
 	if err := os.WriteFile(override, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	options := ArcadeOptions{ImportOptions: ImportOptions{DataRoot: root, Apply: true}, ClassificationPath: classes, RoutingPath: override, Sets: []string{"emeralda", "emeraldaj"}, Fold: true}
+	options := ArcadeOptions{ImportOptions: ImportOptions{Schema: 1, DataRoot: root, Apply: true}, ClassificationPath: classes, RoutingPath: override, Sets: []string{"emeralda", "emeraldaj"}, Fold: true}
 	old, err := ImportArcade(input, options)
 	if err != nil {
 		t.Fatal(err)

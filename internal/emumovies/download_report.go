@@ -29,6 +29,9 @@ func (r *downloadRecorder) add(source, target string, row fetchstate.Row) {
 	row["target"] = relativePlanPath(r.root, target)
 	r.rows[source+"\x00"+target] = row
 }
+func (r *downloadRecorder) row(source, target string) fetchstate.Row {
+	return r.rows[source+"\x00"+target]
+}
 func (r *downloadRecorder) List(path string) ([]FTPEntry, error) { return r.client.List(path) }
 func (r *downloadRecorder) Download(path, target string) error {
 	return r.DownloadWithProgress(path, target, 0, nil, path, 0, 0)
@@ -47,7 +50,7 @@ func (r *downloadRecorder) DownloadWithProgress(path, target string, size int64,
 }
 func (r *downloadRecorder) record(path, target, status string, cause error) error {
 	row := fetchstate.Row{}
-	for key, value := range r.rows[path+"\x00"+target] {
+	for key, value := range r.row(path, target) {
 		row[key] = value
 	}
 	row["status"] = status

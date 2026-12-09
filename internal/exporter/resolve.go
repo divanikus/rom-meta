@@ -210,7 +210,7 @@ func regionKey(value string) string {
 type mediaCandidate struct {
 	path, source, region, language, format string
 	rank                                   []int
-	variant, fromRelease                   string
+	variant, fromRelease, fromDisc         string
 	style                                  mediaStyle
 }
 
@@ -231,6 +231,27 @@ func resolveMedia(root string, g *game, release, rom string, profile Profile, re
 	}
 	var paths []string
 	for _, file := range files {
+		// Native views expose only this edition's unambiguous owner keys.
+		if g.owners != nil && file.parent != "." {
+			// Disc artwork belongs only to the selected set or exact
+			// disc base. Never present it as a variant's own override.
+			if len(regionHints) < 2 && g.discOwners[file.parent] != "" {
+				paths = append(paths, file.path)
+				continue
+			}
+			owner, ok := g.owners[file.parent]
+			if !ok {
+				continue
+			}
+			if len(regionHints) > 1 {
+				if owner == release {
+					paths = append(paths, file.path)
+				}
+			} else if owner == "" || catalogyaml.Value(catalogyaml.Value(g.root, "releases"), owner) != nil {
+				paths = append(paths, file.path)
+			}
+			continue
+		}
 		// Only ordinary registered release folders, never _fold or arbitrary trees.
 		if len(regionHints) > 1 {
 			if position(regionHints[1], file.parent) >= 0 {
@@ -244,6 +265,8 @@ func resolveMedia(root string, g *game, release, rom string, profile Profile, re
 	regions := catalogyaml.Strings(catalogyaml.Value(releaseNode, "regions"))
 	if len(regionHints) > 0 && len(regionHints[0]) > 0 {
 		regions = regionHints[0]
+	} else if len(regionHints) == 0 && len(regions) == 0 {
+		regions = g.discRegions
 	}
 	// All candidates in a directory share its canonical parent. Resolve that
 	// parent once for this selection, then check each selected file with Lstat.
@@ -284,15 +307,23 @@ func resolveMedia(root string, g *game, release, rom string, profile Profile, re
 		var candidates []mediaCandidate
 		for _, path := range paths {
 			parent := filepath.Dir(path)
-			fromRelease := ""
+			fromRelease, fromDisc := "", ""
 			if parent != mediaRoot {
 				fromRelease = filepath.Base(parent)
-				if fromRelease != release && rule.Scope != "game" {
+				if g.owners != nil {
+					fromDisc = g.discOwners[fromRelease]
+					if fromDisc != "" {
+						fromRelease = release
+					} else {
+						fromRelease = g.owners[fromRelease]
+					}
+				}
+				if fromRelease != "" && fromRelease != release && rule.Scope != "game" {
 					continue
 				}
 				// Metadata release ownership does not assert dump verification.
 				// Game-wide fallback may reuse regions, but not another edition.
-				if release != "" && !titlematch.CompatibleSymbols(releaseTitleContext(g.root, release).Regional, releaseTitleContext(g.root, fromRelease).Regional) {
+				if release != "" && fromRelease != "" && !titlematch.CompatibleSymbols(releaseTitleContext(g.root, release).Regional, releaseTitleContext(g.root, fromRelease).Regional) {
 					continue
 				}
 			}
@@ -370,6 +401,18 @@ func resolveMedia(root string, g *game, release, rom string, profile Profile, re
 					scope = 0
 				}
 			}
+			if g.owners != nil {
+				// Prefer an explicit release folder over its physical discs,
+				// then edition artwork, siblings and finally the shared root.
+				switch {
+				case parent == mediaRoot:
+					scope = 4
+				case fromDisc != "":
+					scope = 1
+				case scope > 0:
+					scope++
+				}
+			}
 			var rank []int
 			if position(rule.Order, "scope") < 0 {
 				rank = append(rank, scope)
@@ -395,7 +438,7 @@ func resolveMedia(root string, g *game, release, rom string, profile Profile, re
 				}
 			}
 			rank = append(rank, ordinal)
-			candidates = append(candidates, mediaCandidate{path: path, source: source, region: region, language: language, format: ext, rank: rank, variant: variant, fromRelease: fromRelease, style: style})
+			candidates = append(candidates, mediaCandidate{path: path, source: source, region: region, language: language, format: ext, rank: rank, variant: variant, fromRelease: fromRelease, fromDisc: fromDisc, style: style})
 		}
 		sort.SliceStable(candidates, func(i, j int) bool {
 			if lessRank(candidates[i].rank, candidates[j].rank) {

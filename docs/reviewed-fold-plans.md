@@ -1,5 +1,11 @@
 # Reviewed fold plans
 
+For [schema 2 catalogs](catalog-v2.md#use-native-cards-in-a-trial-catalog),
+split parts may list whole `editions` or qualified `targets` such as
+`[{"edition":"plus","release":"usa"}]`. Use `releases` only for
+unambiguous keys. Keep dependencies with their owners and resolve any
+conflicting assignments before applying the plan.
+
 Use `catalog fold --review-plan <json>` for an explicitly checked partition of
 same-content regional cards whose identity cannot be inferred safely from a
 shared provider ID. Confirmed development releases belong inside their game.
@@ -65,7 +71,7 @@ merge renderer and file conflict handling perform the actual fold. Directory swa
 retry permission failures for at most 1.5 seconds (five attempts); persistent errors
 still trigger rollback, with the backup path reported if rollback also fails.
 
-This is a one-shot reviewed input, not a durable transaction journal. Applying a
+The reviewed input remains single-use even with history enabled. Applying a
 platform removes its merged members, so the original plan intentionally becomes
 stale. A later-platform failure can leave earlier platforms committed. Preserve
 the log and backup; make a new plan for the remaining, still-reviewed inputs or
@@ -112,3 +118,28 @@ The same explicit mechanism may join an original and a reviewed expanded edition
 game. Retain edition-specific source IDs/media and confirm applicability to each
 release before folding. A source family is not a reason to replace provider IDs
 to force grouping in a frontend.
+
+## Platform publication checks
+
+Ordinary CLI fold, web merge or keep-separate and reviewed split stage a
+platform under the existing writer scope. Before activation RomMeta checks
+the live platform again, including cards outside the selection and empty
+directories. YAML, metadata archives and the platform index use content hashes.
+Large artwork and other sidecars use names, type, size, permissions and
+modification time. An external writer that preserves those attributes on a
+sidecar or writes during the final swap can evade detection. Stop external
+writers before applying. If the platform changed, inspect it and rebuild the
+plan.
+
+A cancelled or stale stage never counts as published. Once the original has
+been moved, activation or restoration finishes before cancellation can stop
+the next step. An error during cleanup can leave a completed publication.
+Use the saved counts and any reported recovery locations to decide what
+remains. MAME and later platforms can fail independently.
+
+Add `--history` to estimate recovery storage on dry run and to record changes
+on apply in [local history](catalog-backups.md#local-history). Recorded Arcade
+folds include the active MAME binding. Use each recorded platform transaction ID to
+[preview undo](catalog-backups.md#inspect-and-reverse-a-transaction). Select
+`--keep-backup` independently to retain the original platform. Both options
+default to off.

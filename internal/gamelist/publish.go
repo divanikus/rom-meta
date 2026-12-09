@@ -12,10 +12,14 @@ import (
 	"sort"
 
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 )
 
 func publishCards(root string, cards map[string]*card, updates map[string][]byte, in *input, progress func(string, int, int), beforePublish func(string) error) (stage string, err error) {
 	runRoot := filepath.Join(root, ".rommeta", "imports")
+	if err = checkParents(root, runRoot); err != nil {
+		return
+	}
 	if err = os.MkdirAll(runRoot, 0700); err != nil {
 		return
 	}
@@ -40,13 +44,10 @@ func publishCards(root string, cards map[string]*card, updates map[string][]byte
 		if err = os.MkdirAll(dir, 0700); err != nil {
 			return
 		}
-		original, e := catalogfs.ReadFile(filepath.Join(game, "game.yaml"))
-		if e != nil {
-			return stage, e
+		if err = c.verifyPublication(root, game); err != nil {
+			return
 		}
-		if !bytes.Equal(original, c.original) {
-			return stage, fmt.Errorf("catalog changed during planning: %s", game)
-		}
+		var e error
 		backup := filepath.Join(stage, "backups", rel, "game.yaml")
 		if err = os.MkdirAll(filepath.Dir(backup), 0700); err != nil {
 			return
@@ -112,17 +113,56 @@ func publishCards(root string, cards map[string]*card, updates map[string][]byte
 		if progress != nil {
 			progress("publishing "+game, i+1, len(games))
 		}
-		original, e := catalogfs.ReadFile(filepath.Join(game, "game.yaml"))
-		if e != nil {
-			return stage, e
+		c := cards[game]
+		if err = c.verifyPublication(root, game); err != nil {
+			return
 		}
-		if !bytes.Equal(original, cards[game].original) {
-			return stage, fmt.Errorf("catalog changed before publication: %s", game)
-		}
-		if e = publishFiles(game, staged[game], cards[game].remove); e != nil {
+		if e = publishFiles(game, staged[game], c.remove); e != nil {
 			return stage, fmt.Errorf("retained stage and backups %s: %w", stage, e)
 		}
 	}
 	err = os.RemoveAll(filepath.Join(stage, "stage"))
 	return
+}
+
+func (c *card) verifyPublication(root, game string) error {
+	if c.native == nil {
+		if err := catalogschema.CheckCard(game); err != nil {
+			return err
+		}
+		original, err := catalogfs.ReadFile(filepath.Join(game, "game.yaml"))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(original, c.original) {
+			return fmt.Errorf("catalog changed during import: %s", game)
+		}
+		return nil
+	}
+	if err := checkParents(root, game); err != nil {
+		return err
+	}
+	packed, err := catalogfs.PlatformLayout(filepath.Dir(game))
+	if err != nil {
+		return err
+	}
+	original, fp, err := catalogfs.ReadCardDocuments(game, packed)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(original, c.original) || !bytes.Equal(fp, c.fingerprints) {
+		return fmt.Errorf("catalog changed during import: %s", game)
+	}
+	for rel := range c.media {
+		dest := filepath.Join(game, filepath.FromSlash(rel))
+		if err := checkParents(root, filepath.Dir(dest)); err != nil {
+			return err
+		}
+		if _, err := catalogfs.Lstat(dest); err == nil {
+			return fmt.Errorf("media destination appeared during import: %s", dest)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }

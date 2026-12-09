@@ -12,7 +12,9 @@ import (
 	"strings"
 
 	"rommeta/internal/catalog"
+	"rommeta/internal/catalogfold"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
 
@@ -39,20 +41,21 @@ type bundle struct {
 	newOriginal *newGame
 }
 type report struct {
-	SchemaVersion  int               `json:"schema_version"`
-	ManifestSHA256 string            `json:"manifest_sha256"`
-	Media          string            `json:"media"`
-	Status         string            `json:"status"`
-	Entries        int               `json:"entries"`
-	Bundles        int               `json:"bundles"`
-	Added          int               `json:"added"`
-	Existing       int               `json:"existing"`
-	Bytes          int64             `json:"bytes"`
-	SkippedMedia   int               `json:"skipped_media"`
-	Files          []*copyFile       `json:"files"`
-	Holds          []json.RawMessage `json:"holds,omitempty"`
-	Errors         []string          `json:"errors,omitempty"`
-	Validation     []catalog.Issue   `json:"validation,omitempty"`
+	History        []catalogfold.MutationResult `json:"history,omitempty"`
+	SchemaVersion  int                          `json:"schema_version"`
+	ManifestSHA256 string                       `json:"manifest_sha256"`
+	Media          string                       `json:"media"`
+	Status         string                       `json:"status"`
+	Entries        int                          `json:"entries"`
+	Bundles        int                          `json:"bundles"`
+	Added          int                          `json:"added"`
+	Existing       int                          `json:"existing"`
+	Bytes          int64                        `json:"bytes"`
+	SkippedMedia   int                          `json:"skipped_media"`
+	Files          []*copyFile                  `json:"files"`
+	Holds          []json.RawMessage            `json:"holds,omitempty"`
+	Errors         []string                     `json:"errors,omitempty"`
+	Validation     []catalog.Issue              `json:"validation,omitempty"`
 }
 
 func progress(o options, format string, args ...any) {
@@ -125,7 +128,12 @@ func run(o options) (result *report, failure error) {
 					continue
 				}
 				var err error
-				b.game, b.fp, b.files, err = newGameFiles(key, e)
+				schema, versionErr := catalogschema.DetectPlatformVersion(filepath.Join(o.Catalog, "platforms", e.Platform))
+				if versionErr != nil {
+					fail(versionErr)
+					continue
+				}
+				b.game, b.fp, b.files, err = newGameFiles(key, e, schema)
 				if err != nil {
 					fail(err)
 					continue
@@ -136,9 +144,19 @@ func run(o options) (result *report, failure error) {
 					continue
 				}
 				rel := filepath.Join(key, name)
-				cf, err := planFile(o.Catalog, rel, true)
+				var cf *copyFile
+				var err error
+				if name == "fingerprints.yaml" {
+					cf, err = planFingerprints(o.Catalog, rel, b.files["game.yaml"].data)
+				} else {
+					cf, err = planFile(o.Catalog, rel, true)
+				}
 				if err != nil {
 					fail(err)
+					break
+				}
+				if _, err := catalogschema.ExplicitVersion(cf.data); err != nil {
+					fail(fmt.Errorf("%s: %w", rel, err))
 					break
 				}
 				doc, err := catalogyaml.Parse(cf.data)
@@ -158,6 +176,10 @@ func run(o options) (result *report, failure error) {
 				}
 			}
 			if b.game == nil || b.fp == nil {
+				continue
+			}
+			if err := checkBundle(b.game, b.fp); e.NewGame == nil && err != nil {
+				fail(fmt.Errorf("schema_version or invalid card: %w", err))
 				continue
 			}
 			bundles[key] = b
@@ -193,6 +215,10 @@ func run(o options) (result *report, failure error) {
 			inputs = append(inputs, checkedInput{p, info})
 		}
 		if !valid {
+			continue
+		}
+		if err := resolveVariantBase(b.game, &e); err != nil {
+			fail(err)
 			continue
 		}
 		changed, err := addEntry(b.game, b.fp, e)
@@ -246,6 +272,9 @@ func run(o options) (result *report, failure error) {
 	if err := checkPublishedOwnership(o, m.Entries); err != nil {
 		r.Errors = append(r.Errors, err.Error())
 	}
+	if err := validateNativeOutput(bundles); err != nil {
+		r.Errors = append(r.Errors, err.Error())
+	}
 	if err := checkOwnership(bundles); err != nil {
 		r.Errors = append(r.Errors, err.Error())
 	}
@@ -260,9 +289,21 @@ func run(o options) (result *report, failure error) {
 		platforms[e.Platform] = true
 	}
 	for platform := range platforms {
+		version, err := catalogschema.DetectPlatformVersion(filepath.Join(o.Catalog, "platforms", platform))
+		if err != nil {
+			return r, err
+		}
+		for key, b := range bundles {
+			if filepath.Base(filepath.Dir(key)) == platform && (version == 2) != nativeDoc(b.game) {
+				return r, fmt.Errorf("card %s and platform schema versions differ", key)
+			}
+		}
 		for _, name := range []string{"_platform.yaml", "_catalog.yaml"} {
 			rel := filepath.Join("platforms", platform, name)
 			cf, err := planFile(o.Catalog, rel, true)
+			if version == 2 && os.IsNotExist(err) {
+				continue
+			}
 			if err != nil {
 				return r, err
 			}
@@ -332,6 +373,16 @@ func run(o options) (result *report, failure error) {
 	sort.Slice(r.Files, func(i, j int) bool { return r.Files[i].Path < r.Files[j].Path })
 	progress(o, "Prepared %d entries in %d bundles; %d files / %d bytes", r.Entries, r.Bundles, len(r.Files), r.Bytes)
 	if !o.Apply {
+		if o.History {
+			temp, err := os.MkdirTemp("", "rommeta-variant-preview-")
+			if err != nil {
+				return r, err
+			}
+			defer os.RemoveAll(temp)
+			if err := stageWithHistory(o, r, temp); err != nil {
+				return r, err
+			}
+		}
 		return r, nil
 	}
 	if _, err := os.Lstat(o.Out); err == nil {
@@ -361,7 +412,11 @@ func run(o options) (result *report, failure error) {
 		return r, err
 	}
 	// A failed private stage is retained for diagnosis; never remove a user tree.
-	if err := materialize(o, r, stage); err != nil {
+	writeStage := materialize
+	if o.History {
+		writeStage = stageWithHistory
+	}
+	if err := writeStage(o, r, stage); err != nil {
 		return r, fmt.Errorf("%w; unfinished staging retained at %s", err, stage)
 	}
 	if err := checkNewGames(o, m.Entries); err != nil {
@@ -467,6 +522,9 @@ func checkPreconditions(o options, r *report, inputs []checkedInput) error {
 	}
 	for _, cf := range r.Files {
 		if cf.generated {
+			if err := checkAbsent(cf); err != nil {
+				return err
+			}
 			continue
 		}
 		info, err := catalogfs.Stat(cf.source)
@@ -553,6 +611,12 @@ func checkRepeat(o options, r *report) error {
 	}
 	if old.Status != "staged" || old.ManifestSHA256 != r.ManifestSHA256 || old.Media != r.Media || len(old.Files) != len(r.Files) {
 		return fmt.Errorf("output belongs to a different preparation; choose a new directory")
+	}
+	if o.History {
+		if err := checkHistoryReceipt(o, &old); err != nil {
+			return err
+		}
+		r.History = old.History
 	}
 	for i, cf := range r.Files {
 		saved := old.Files[i]

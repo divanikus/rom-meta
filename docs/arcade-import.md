@@ -22,6 +22,13 @@ No-Intro/Redump use the ordinary importer. `dat arcade` is a compatibility alias
 MAME always uses `Arcade`; unrelated `--platform` overrides fail. MAME-only options
 also fail on ordinary DATs.
 
+New Arcade catalogs use [schema 2](catalog-v2.md) by default. Imports into an
+existing Arcade catalog use its current schema. Use `--schema 1` to create a
+legacy catalog or `--schema 2` to require native cards. Import cannot change the
+schema of an existing catalog. MAME uses a staged Arcade platform swap and a
+planned binding file for recovery. The `--history` and `--review` options are
+unavailable for MAME.
+
 ## Classification Acquisition
 
 The DAT build requires an exact Progetto-SNAPS version, never the nearest/latest.
@@ -215,7 +222,7 @@ collection choices. Provider aliases and game display names are separate curatio
     catalog-planned.yaml
 ```
 
-Card metadata separates platform membership from storage:
+A native card stores the arcade family and the short names of its sets.
 
 ```yaml
 arcade:
@@ -223,15 +230,19 @@ arcade:
   kind: hardware
   naming_evidence: "RomMeta catalog family grouping; pinned MAME hardware notes"
 title: Emeraldia
-releases:
-  emeralda:
-    title: Emeraldia (World)
-    mame:
-      hardware: Arcade - Namco - NA-2
-  emeraldaj:
-    title: Emeraldia (Japan)
-    mame:
-      hardware: Arcade - Namco - NA-1
+schema_version: 2
+editions:
+  base:
+    default_release: emeralda
+    releases:
+      emeralda:
+        title: Emeraldia (World)
+        mame:
+          hardware: Arcade - Namco - NA-2
+      emeraldaj:
+        title: Emeraldia (Japan)
+        mame:
+          hardware: Arcade - Namco - NA-1
 ```
 
 This excerpt omits ordinary authority/snapshot/region fields. `arcade.platform`
@@ -252,12 +263,12 @@ The snapshot suffix is the first 12 hexadecimal digits of SHA256 over the source
 classification and effective routing hashes separated by newlines. Routing changes
 therefore create a different snapshot even for the same MAME release.
 
-`catalog.yaml` maps set short names to physical `platform: Arcade`, game folder
-and release key, retaining logical `family` and `hardware` for identified boards.
-Reports expose `platform`, `family` and `hardware`; `releases.<set>.mame.hardware` preserves the exact routed board
-inside a folded card. Collections omit this field rather than claiming a board.
-Release keys remain short names, e.g. `sf2` and `sf2ua`, while full descriptions
-remain in `releases.<set>.title`. The `mame` block records current snapshot,
+`catalog.yaml` maps set short names to `platform: Arcade`, a game folder
+and a release key. New v2 bindings also specify an `edition`. The binding
+and report retain the logical `family` and, when known, the exact `hardware`
+of the set. The same board is recorded in the release's `mame.hardware`.
+Release keys are short names such as `sf2` and `sf2ua`. New releases use their
+full descriptions as titles. The `mame` block records current snapshot,
 clone/ROM/sample parents, driver, year, manufacturer and status. The raw XML
 retains all version-specific ROM/disk/device/sample dependency detail, including
 records that did not become cards.
@@ -266,6 +277,7 @@ Fingerprints carry `source.snapshot`, scoped IDs, and `file.kind` equal to
 `rom-component` or `chd-disk`. Chip and disk hashes are excluded from ordinary
 whole-game provider hash lookup. They are not ZIP hashes. Older snapshot
 fingerprints and bindings remain when a newer snapshot refreshes a release.
+On v2 cards, every component names its edition and release.
 
 ## Refresh, Recovery And Limits
 
@@ -285,9 +297,13 @@ before applying. Known MAME identities cannot silently change the card's logical
 family. Reports summarize one physical platform plus separate family counts. Existing matches use MAME authority identities rather than
 component hashes. Omitted cards/releases remain. Snapshot files are immutable and
 hash-checked; accepted bindings cannot silently change paths. Preflight checks
-previous snapshots too: importing a bound set into another platform/card produces
-a conflict before any catalog writes. Use a new catalog root while changing family
-grouping; use ordinary catalog fold below for supported existing paths.
+previous snapshots too. Moving an accepted set to another platform, card or
+edition produces a conflict before catalog writes. On v2, the importer follows
+an existing exact set identity to its current edition. A new clone can join a
+folded group when its imported relatives identify one existing card and edition.
+If they identify several placements, review which one should receive the new set.
+Use a new catalog root while changing family grouping. The fold workflow below
+covers supported regrouping of v1 cards.
 
 The shared catalog uses the existing staged additive writer in one Arcade
 directory swap; the source snapshot and binding files are separate writes.
@@ -305,7 +321,11 @@ directories, including independent Redump imports, are not scanned or rewritten.
 `validate` checks saved source hashes, binding target releases and fingerprint
 agreement with those bindings, plus current release hardware against its snapshot
 binding, and card `arcade.platform` against the binding's logical `family`.
-Legacy separate-platform bindings remain readable; older snapshot hardware
+On [v2 cards](catalog-v2.md), an existing binding without `edition` must
+identify a release in exactly one edition. An explicit `edition` selects that
+edition's release. Component fingerprints must agree with both keys.
+Validation leaves the saved snapshot and bindings untouched.
+Legacy separate-platform bindings remain readable. Older snapshot hardware
 can differ from the current release's newer snapshot. The generic provider-ID
 `catalog fold` uses accepted MAME relationships for these version-bound cards. Supported
 same-snapshot MAME merges and renames update their bindings through the same command.
@@ -327,7 +347,7 @@ title or treated as payload-compatible.
 New MAME imports fold compatible sets by default. Continue directly to metadata
 and media collection; there is no separate repair step.
 
-To regroup an older catalog or one imported with `--no-fold`, use ordinary fold
+To regroup v1 cards imported with `--no-fold` or with older rules, use ordinary fold
 from the data root:
 
 ```powershell

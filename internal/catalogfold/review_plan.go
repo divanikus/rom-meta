@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 )
 
 // ReviewPlan records explicitly reviewed partitions. Hashes bind each decision
@@ -62,6 +63,7 @@ func readReviewPlan(path string) (ReviewPlan, error) {
 
 func prepareReviewPlan(root string, plan ReviewPlan, options Options, defaults regionRules, overrides map[string]regionRules) ([]string, map[string][]Group, error) {
 	groups := map[string][]Group{}
+	references := map[string]*discReferences{}
 	seen := map[string]bool{}
 	for n, reviewed := range plan.Groups {
 		options.Progress.Update("checking review plan", n+1, len(plan.Groups), reviewed.Platform)
@@ -130,7 +132,11 @@ func prepareReviewPlan(root string, plan ReviewPlan, options Options, defaults r
 			group.FingerprintCount += game.FingerprintCount
 		}
 		sort.Slice(group.Merge, func(i, j int) bool { return group.Merge[i].Folder < group.Merge[j].Folder })
-		if _, err := groupDocument(root, group, rulesForPlatform(defaults, overrides, reviewed.Platform)); err != nil {
+		if references[reviewed.Platform] == nil {
+			references[reviewed.Platform] = &discReferences{path: filepath.Join(root, "platforms", reviewed.Platform)}
+		}
+		group.discRefs = references[reviewed.Platform]
+		if _, err := groupDocument(root, &group, rulesForPlatform(defaults, overrides, reviewed.Platform)); err != nil {
 			return nil, nil, err
 		}
 		groups[reviewed.Platform] = append(groups[reviewed.Platform], group)
@@ -228,6 +234,16 @@ func validateReviewedContent(path string, releases map[string]any) error {
 				continue
 			}
 			return err
+		}
+		if file == "game.yaml" {
+			version, err := catalogschema.Version(contents)
+			if err != nil {
+				return err
+			}
+			// The native renderer checks both documents as a pair.
+			if version == 2 {
+				return nil
+			}
 		}
 		var doc map[string]any
 		if err := yaml.Unmarshal(contents, &doc); err != nil {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"rommeta/internal/catalogaccess"
 	"rommeta/internal/exporter"
 	"rommeta/internal/httpdocs"
 )
@@ -28,6 +29,7 @@ type LookupServer struct {
 	progress       func(string, string, int, int)
 	options        Options
 	version        string
+	ownership      map[string]*ProviderOwnership
 	health         atomic.Value // immutable []exporter.LookupPlatform; independent of lookup lock
 }
 type LookupRequest struct {
@@ -35,16 +37,23 @@ type LookupRequest struct {
 	Inputs      []exporter.ObservedInput `json:"inputs"`
 	GameBinding bool                     `json:"game_binding,omitempty"`
 	Media       string                   `json:"media,omitempty"`
+	Revision    string                   `json:"revision,omitempty"`
 }
 
 func NewLookup(options Options) (*LookupServer, error) {
 	if options.Token != "" && len(options.Token) < 32 {
 		return nil, fmt.Errorf("ROMMETA_API_TOKEN must contain at least 32 characters")
 	}
+	release, err := catalogaccess.Read(options.Export.DataRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	catalog, err := exporter.NewLookupCatalog(options.Export.DataRoot, options.Export.ProfilePath)
 	if err != nil {
 		return nil, err
 	}
+	options.Export.DataRoot = catalog.Root
 	catalog.CacheDir = options.LookupCacheDir
 	s := &LookupServer{options: options, progress: options.Export.Progress, token: options.Token, catalog: catalog, cache: map[string]boundFile{}, assets: map[string]boundFile{}}
 	s.health.Store(catalog.Platforms)
@@ -59,6 +68,9 @@ func (s *LookupServer) lookup(query LookupRequest) (*Server, error) {
 	defer s.mu.Unlock()
 	if err := s.refresh(); err != nil {
 		return nil, err
+	}
+	if query.Revision != "" && query.Revision != s.version {
+		return nil, fmt.Errorf("catalog revision changed; start a fresh import plan")
 	}
 	if s.resolver == nil || s.resolver.Platform.Platform != query.Platform {
 		s.resolver = nil // Let the previous platform index be reclaimed during loading.
@@ -84,11 +96,32 @@ func (s *LookupServer) lookup(query LookupRequest) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if query.Revision != "" {
+		after, err := s.signature()
+		if err != nil {
+			return nil, err
+		}
+		if after != query.Revision {
+			return nil, fmt.Errorf("catalog revision changed during lookup; start a fresh import plan")
+		}
+	}
 	for id, bound := range snapshot.assets {
 		s.assets[id] = bound
 	}
 	return snapshot, nil
 }
+
+// Take the lease before serving cached health, assets or resolved metadata.
+func readAccess(w http.ResponseWriter, root string) (func(), bool) {
+	release, err := catalogaccess.Read(root)
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "catalog temporarily unavailable during migration", http.StatusServiceUnavailable)
+		return nil, false
+	}
+	return release, true
+}
+
 func (s *LookupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if httpdocs.Handle(w, r, "/openapi.json", "/docs", "RomMeta consumer API v1", func() any { return OpenAPI(true, s.token != "") }) {
 		return
@@ -98,6 +131,11 @@ func (s *LookupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
+	release, ok := readAccess(w, s.options.Export.DataRoot)
+	if !ok {
+		return
+	}
+	defer release()
 	if r.URL.RawQuery != "" {
 		http.Error(w, "queries unsupported", 400)
 		return
@@ -106,6 +144,10 @@ func (s *LookupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if r.URL.Path == "/v1/export" {
 		s.serveExport(w, r)
+		return
+	}
+	if r.URL.Path == "/v1/provider-ownership" {
+		s.serveProviderOwnership(w, r)
 		return
 	}
 	if r.URL.Path == "/v1/lookup" {
@@ -153,7 +195,7 @@ func (s *LookupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == "GET" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"schema_version": Version, "export_schema_version": 1, "export_features": []string{"chd-header-v1"}, "mode": "catalog", "platforms": platforms})
+			_ = json.NewEncoder(w).Encode(map[string]any{"schema_version": Version, "export_schema_version": 1, "export_features": []string{"chd-header-v1"}, "mode": "catalog", "provider_ownership": 1, "platforms": platforms})
 		}
 		return
 	}

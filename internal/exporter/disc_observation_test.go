@@ -76,6 +76,56 @@ func TestObserveCHDSinglesAndDiscFolders(t *testing.T) {
 	}
 }
 
+func TestDeclaredDiscZeroSetRequiresOneMemberPerSlot(t *testing.T) {
+	options, _, _ := fixture(t)
+	card := addPlatform(t, options, "3do", "Game (USA) (Disc 0) (Opening Disc)", []byte("raw track"), "Game.bin")
+	put(t, filepath.Join(card, "game.yaml"), []byte(`title: Game
+releases:
+  Game (USA) (Disc 0) (Opening Disc): {}
+  Game (USA) (Disc 1) (Game Disc): {}
+  Game (USA) (Disc 1) (Game Disc) (1M): {}
+disc_sets:
+  Game (USA):
+    discs:
+    - number: 0
+      preferred: Game (USA) (Disc 0) (Opening Disc)
+    - number: 1
+      preferred: Game (USA) (Disc 1) (Game Disc)
+      alternatives: [Game (USA) (Disc 1) (Game Disc) (1M)]
+`))
+	for _, f := range []string{"Game (USA) (Disc 00) (Opening Disc)", "Game (USA) (Disc 01) (Game Disc)"} {
+		put(t, filepath.Join(options.ROMRoot, "Retail", f+".chd"), syntheticCHD())
+	}
+	for _, f := range []string{"Game (USA) (Disc 1) (Game Disc)", "Game (USA) (Disc 1) (Game Disc) (1M)"} {
+		put(t, filepath.Join(options.ROMRoot, "Wrong", f+".chd"), syntheticCHD())
+	}
+	catalog, err := NewLookupCatalog(options.DataRoot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := catalog.Open("3DO Interactive Multiplayer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed, err := ObserveInput(options.ROMRoot, "3do", "Retail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := resolver.ResolveBindings([]ObservedInput{observed}, true)
+	if err != nil || plan.Records[0].Status != "matched" ||
+		!strings.Contains(plan.Records[0].Reason, "declared disc set") || plan.Records[0].Release != "" {
+		t.Fatal(plan, err)
+	}
+	wrong, err := ObserveCatalogInput(options.ROMRoot, "Wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = resolver.ResolveBindings([]ObservedInput{wrong}, true)
+	if err != nil || plan.Records[0].Status != "ambiguous" {
+		t.Fatal(plan, err)
+	}
+}
+
 func TestDiscGameBindingOptInAndCatalogMissingDisc(t *testing.T) {
 	options, _, _ := fixture(t)
 	card := addPlatform(t, options, "3do", "Game (USA) (Disc 1)", []byte("raw track"), "Game.bin")
@@ -233,5 +283,58 @@ func TestCHDCompleteReleaseNamePrecedesSharedGameTitle(t *testing.T) {
 	plan, err = resolver.ResolveBindings([]ObservedInput{observed}, true)
 	if err != nil || plan.Records[0].Status != "ambiguous" {
 		t.Fatalf("complete-name collision: %+v %v", plan, err)
+	}
+}
+
+func TestDeclaredDiscSetUsesAnExactReleaseAlias(t *testing.T) {
+	options, _, _ := fixture(t)
+	card := addPlatform(t, options, "3do", "Game (USA) (Disc 1) (Start)", []byte("raw track"), "Game.bin")
+	const releases = "title: Game\nreleases:\n  Game (USA) (Disc 1) (Start): {}\n  Game (USA, Europe) (Disc 2):\n    aliases: [Game (USA) (Disc 2) (Finale)]\n"
+	const declared = "disc_sets:\n  Game (USA):\n    discs:\n    - number: 1\n      preferred: Game (USA) (Disc 1) (Start)\n    - number: 2\n      preferred: Game (USA, Europe) (Disc 2)\n"
+	for _, name := range []string{"Game (USA) (Disc 1) (Start)", "Game (USA) (Disc 2) (Finale)"} {
+		put(t, filepath.Join(options.ROMRoot, "Pack", name+".chd"), syntheticCHD())
+	}
+	disc, err := ObserveInput(options.ROMRoot, "3do", "Pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogInput, err := ObserveCatalogInput(options.ROMRoot, "Pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		doc  string
+		want string
+	}{
+		{"declared", releases + declared, "matched"},
+		{"no declaration", releases, "unsupported"},
+		{"colliding alias", releases + "  Other:\n    aliases: [Game (USA) (Disc 2) (Finale)]\n" + declared, "ambiguous"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			put(t, filepath.Join(card, "game.yaml"), []byte(test.doc))
+			catalog, err := NewLookupCatalog(options.DataRoot, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolver, err := catalog.Open("3DO Interactive Multiplayer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, input := range []ObservedInput{disc, catalogInput} {
+				plan, err := resolver.ResolveBindings([]ObservedInput{input}, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := plan.Records[0]
+				want := test.want
+				if want == "unsupported" && input.Catalog != nil {
+					want = "unmatched"
+				}
+				if got.Status != want || want == "matched" && !strings.Contains(got.Reason, "declared disc set") {
+					t.Fatalf("expected %s, got %+v", want, got)
+				}
+			}
+		})
 	}
 }

@@ -145,7 +145,7 @@ func TestVariantCHDGroupRequiresEveryDeclaredDiscInOneGame(t *testing.T) {
 			variant = "Second"
 		}
 		fps += fmt.Sprintf("  - variant: %s\n    file: {kind: chd-combined-sha1, sha1: '%x'}\n", variant, h[84:104])
-		put(t, filepath.Join(options.ROMRoot, "translations", "Renamed", fmt.Sprintf("Unknown (Disc %d).chd", i)), h)
+		put(t, filepath.Join(options.ROMRoot, "translations", "Renamed", fmt.Sprintf("Unknown (Disc %d) (Part %d).chd", i, i)), h)
 	}
 	put(t, filepath.Join(game, "fingerprints.yaml"), []byte(fps))
 	input, err := ObserveInput(options.ROMRoot, "psx", "translations/Renamed")

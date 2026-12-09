@@ -422,3 +422,36 @@ func buildIndex(root, platform string, progress func(string, string, int, int)) 
 	}
 	return index, nil
 }
+
+func TestLookupIndexUnderscoreCard(t *testing.T) {
+	for _, packed := range []bool{false, true} {
+		c, platform := indexFixture(t, packed)
+		openIndexTest(t, c, 0, 3)
+		indexWriteGame(t, platform, "_Orbit", "Orbit", 4)
+		if err := os.Mkdir(filepath.Join(platform, "_service"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		openIndexTest(t, c, 3, 1)
+		resolver := openIndexTest(t, c, 4, 0)
+		if got := resolver.index.BySize[5]; len(got) != 1 || filepath.Base(got[0].game.path) != "_Orbit" {
+			t.Fatalf("missing underscore card: %+v", got)
+		}
+	}
+}
+
+func TestManualTargetUnderscoreCard(t *testing.T) {
+	options, folder, payload := fixture(t)
+	put(t, filepath.Join(options.ROMRoot, "Orbit.z64"), payload)
+	if err := os.Rename(folder, filepath.Join(filepath.Dir(folder), "_Orbit")); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Build(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "platforms/Nintendo - Nintendo 64/_Orbit"
+	target, err := ReadManualTarget(plan, key)
+	if err != nil || target.Game != key || len(target.Releases) != 2 {
+		t.Fatalf("manual target %+v: %v", target, err)
+	}
+}

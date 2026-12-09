@@ -6,23 +6,34 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"gopkg.in/yaml.v3"
 	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/catalogrules"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/contentidentity"
 	"rommeta/internal/regions"
 	"rommeta/internal/releasepolicy"
 )
 
+// PlatformStage owns a private platform copy and its publication. The callback
+// receives the staged data root and must never write through to the live tree.
+type PlatformStage func(platform string, mutate func(stageRoot string) error) error
+
 // ImportOptions controls DAT-to-catalog generation.
 type ImportOptions struct {
+	Schema                 int
+	ReviewPath             string
 	DataRoot               string
 	PlatformOverride       string
 	MemberPath             string
@@ -31,6 +42,10 @@ type ImportOptions struct {
 	RegionGroups           map[string][]string
 	PlatformRegionPriority map[string][]string
 	Progress               ProgressFunc
+	Stage                  PlatformStage
+	// Prepare selects the transaction after the DAT has resolved its destination.
+	// Low-level callers with a fixed Stage own their schema choice.
+	Prepare func(platform string, schema int) (PlatformStage, error)
 }
 
 // ImportChanges summarizes how an import affects an existing platform.
@@ -43,6 +58,11 @@ type ImportChanges struct {
 
 // ImportResult describes a dry-run or applied DAT import.
 type ImportResult struct {
+	Schema           int
+	EditionCount     int
+	VariantCount     int
+	DiscCount        int
+	MediaMoveCount   int
 	Plan             Plan
 	DataRoot         string
 	PlatformPath     string
@@ -53,6 +73,7 @@ type ImportResult struct {
 	WrittenFileCount int
 	Apply            bool
 	Changes          ImportChanges
+	DiscSets         DiscSetReport
 }
 
 // ProgressFunc receives DAT import progress updates.
@@ -120,8 +141,26 @@ type gameBundle struct {
 	Releases []datGame
 }
 
+func (options ImportOptions) checkWriter() error {
+	if options.Schema != 2 && options.ReviewPath != "" {
+		return fmt.Errorf("--review requires a schema 2 platform")
+	}
+	if options.Schema == 2 && options.Apply && options.Stage == nil {
+		return fmt.Errorf("schema 2 publication requires a scoped DAT stage")
+	}
+	return nil
+}
+
 // Import reads a DAT/XML file or ZIP and optionally writes a local portable catalog.
 func Import(path string, options ImportOptions) (ImportResult, error) {
+	if options.Schema != 0 && options.Schema != 1 && options.Schema != 2 {
+		return ImportResult{}, fmt.Errorf("unsupported DAT catalog schema %d", options.Schema)
+	}
+	if options.Prepare == nil {
+		if err := options.checkWriter(); err != nil {
+			return ImportResult{}, err
+		}
+	}
 	inputPath, err := filepath.Abs(path)
 	if err != nil {
 		return ImportResult{}, err
@@ -144,10 +183,13 @@ func Import(path string, options ImportOptions) (ImportResult, error) {
 		reportProgress(options.Progress, ImportProgress{Stage: "opening", Item: opened.MemberPath})
 	}
 	reportProgress(options.Progress, ImportProgress{Stage: "parsing", Item: firstNonEmpty(opened.MemberPath, filepath.Base(inputPath))})
-	runtimePath := filepath.Join(dataRoot, ".rommeta")
-	if err := catalogfs.MkdirAll(runtimePath, 0o755); err != nil {
-		_ = opened.Close()
-		return ImportResult{}, err
+	runtimePath := ""
+	if options.Apply {
+		runtimePath = filepath.Join(dataRoot, ".rommeta")
+		if err := catalogfs.MkdirAll(runtimePath, 0o755); err != nil {
+			_ = opened.Close()
+			return ImportResult{}, err
+		}
 	}
 	spoolPath, err := os.MkdirTemp(runtimePath, "dat-import-")
 	if err != nil {
@@ -171,21 +213,67 @@ func Import(path string, options ImportOptions) (ImportResult, error) {
 		return ImportResult{}, fmt.Errorf("could not infer a safe platform folder name")
 	}
 
+	platformPath := filepath.Join(dataRoot, "platforms", platformFolder)
+	if options.Prepare != nil {
+		options.Schema, err = catalogschema.ImportVersion(platformPath, options.Schema)
+		if err != nil {
+			return ImportResult{}, err
+		}
+		options.Stage, err = options.Prepare(platformFolder, options.Schema)
+		if err != nil {
+			return ImportResult{}, err
+		}
+		if err := options.checkWriter(); err != nil {
+			return ImportResult{}, err
+		}
+	}
 	importGames := importableGames(parsed.games, plan)
-	if options.Apply {
+	if options.Apply || options.Stage != nil || options.Schema == 2 {
 		if err := ValidateImportPlan(plan); err != nil {
 			return ImportResult{}, err
 		}
 	}
 
 	reportProgress(options.Progress, ImportProgress{Stage: "bundling", Current: len(importGames), Total: len(importGames), Item: plan.PlatformName})
-	bundles := bundleGames(importGames)
+	var bundles []gameBundle
+	if options.Schema == 2 {
+		bundles = bundleV2Games(importGames)
+	} else {
+		bundles = bundleGames(importGames)
+	}
 	fingerprintCount := 0
 	for _, game := range importGames {
 		fingerprintCount += gameROMCount(game)
 	}
 
-	platformPath := filepath.Join(dataRoot, "platforms", platformFolder)
+	if options.Stage == nil {
+		return importBundles(dataRoot, platformPath, plan, bundles, importGames, fingerprintCount, options)
+	}
+	var result ImportResult
+	err = options.Stage(platformFolder, func(root string) error {
+		stage := filepath.Join(root, "platforms", platformFolder)
+		_, statErr := os.Lstat(platformPath)
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return statErr
+		}
+		var e error
+		result, e = importBundles(dataRoot, stage, plan, bundles, importGames, fingerprintCount, options)
+		result.PlatformPath = platformPath
+		if os.IsNotExist(statErr) {
+			result.Changes.Action = "create"
+		}
+		return e
+	})
+	if !options.Apply {
+		result.WrittenFileCount = 0
+	}
+	return result, err
+}
+
+func importBundles(dataRoot, platformPath string, plan Plan, bundles []gameBundle, importGames []datGame, fingerprintCount int, options ImportOptions) (ImportResult, error) {
+	if options.Schema == 2 {
+		return importV2(dataRoot, platformPath, plan, bundles, options)
+	}
 	merge, err := planPlatformMerge(platformPath, plan, bundles, options.Progress)
 	if err != nil {
 		return ImportResult{}, err
@@ -194,6 +282,7 @@ func Import(path string, options ImportOptions) (ImportResult, error) {
 		bundles = merge.normalized
 	}
 	result := ImportResult{
+		Schema:           1,
 		Plan:             plan,
 		DataRoot:         dataRoot,
 		PlatformPath:     platformPath,
@@ -204,15 +293,31 @@ func Import(path string, options ImportOptions) (ImportResult, error) {
 		Apply:            options.Apply,
 		Changes:          merge.changes,
 	}
-	if !options.Apply {
+	if len(merge.changes.Conflicts) == 0 {
+		result.DiscSets, merge.gameDocuments, err = planImportedDiscSets(platformPath, plan, bundles, options, merge)
+		if err != nil {
+			return result, err
+		}
+	}
+	if !options.Apply && options.Stage == nil {
 		return result, nil
 	}
 	if len(merge.changes.Conflicts) > 0 {
+		if !options.Apply {
+			return result, nil
+		}
 		return result, mergeConflictError(merge.changes.Conflicts)
 	}
 
-	reportProgress(options.Progress, ImportProgress{Stage: "writing", Current: 0, Total: len(bundles), Item: platformFolder})
-	writes, err := writeImportedPlatform(platformPath, plan, bundles, options, merge)
+	reportProgress(options.Progress, ImportProgress{Stage: "writing", Current: 0, Total: len(bundles), Item: filepath.Base(platformPath)})
+	var writes int
+	if options.Stage != nil {
+		// Existing files are already isolated by the recorder. A second platform
+		// swap here would bypass its accounting and double the required space.
+		writes, err = writeImportFiles(platformPath, platformPath, plan, bundles, options, merge)
+	} else {
+		writes, err = writeImportedPlatform(platformPath, plan, bundles, options, merge)
+	}
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -222,59 +327,71 @@ func Import(path string, options ImportOptions) (ImportResult, error) {
 
 func writeImportedPlatform(platformPath string, plan Plan, bundles []gameBundle, options ImportOptions, merge platformMerge) (int, error) {
 	return publishImportedPlatform(platformPath, func(stagePath string) (int, error) {
-		if err := copyPlatformSnapshot(platformPath, stagePath); err != nil {
-			return 0, err
-		}
 		return writeImportFiles(stagePath, platformPath, plan, bundles, options, merge)
 	}, os.Rename)
 }
 
 func writeImportFiles(targetPath, existingPath string, plan Plan, bundles []gameBundle, options ImportOptions, merge platformMerge) (int, error) {
-	if err := catalogfs.MkdirAll(targetPath, 0o755); err != nil {
-		return 0, err
-	}
 	writes := 0
-	if err := writeFile(filepath.Join(targetPath, "_catalog.yaml"), renderCatalogYAML(plan)); err != nil {
+	write := func(rel, data string) error {
+		// Preserve owner formatting on recorded refresh and avoid creating
+		// undo data for semantically identical YAML, including packed cards.
+		if merge.gameDocuments != nil || options.Stage != nil {
+			existing, err := catalogfs.ReadFile(filepath.Join(existingPath, rel))
+			if err == nil && equivalentImportYAML(existing, data) {
+				return nil
+			}
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if writes == 0 && targetPath != existingPath {
+			if err := copyPlatformSnapshot(existingPath, targetPath); err != nil {
+				return err
+			}
+		}
+		if err := writeFile(filepath.Join(targetPath, rel), data); err != nil {
+			return err
+		}
+		writes++
+		return nil
+	}
+	if err := write("_catalog.yaml", renderCatalogYAML(plan)); err != nil {
 		return 0, err
 	}
-	writes++
 	platformYAML := renderPlatformYAML(plan)
-	if plan.ArcadeSnapshot != "" {
-		if existing, err := catalogfs.ReadFile(filepath.Join(existingPath, "_platform.yaml")); err == nil {
+	if existing, err := catalogfs.ReadFile(filepath.Join(existingPath, "_platform.yaml")); err == nil {
+		if plan.ArcadeSnapshot != "" {
 			platformYAML, err = mergeArcadePlatformYAML(string(existing), platformYAML)
-			if err != nil {
-				return 0, err
-			}
-		} else if !os.IsNotExist(err) {
+		} else {
+			platformYAML, err = preserveOpticalLayout(existing, platformYAML)
+		}
+		if err != nil {
 			return 0, err
 		}
-	}
-	if err := writeFile(filepath.Join(targetPath, "_platform.yaml"), platformYAML); err != nil {
+	} else if !os.IsNotExist(err) {
 		return 0, err
 	}
-	writes++
+	if err := write("_platform.yaml", platformYAML); err != nil {
+		return 0, err
+	}
+	gameDocuments := maps.Clone(merge.gameDocuments)
 	bundles = coalesceReconciledBundles(bundles, merge)
 	for index, bundle := range bundles {
 		reportProgress(options.Progress, ImportProgress{Stage: "writing", Current: index + 1, Total: len(bundles), Item: bundle.Title})
 		folder := merge.existingFolder(bundle.Folder)
-		gamePath := filepath.Join(targetPath, folder)
-		if err := catalogfs.MkdirAll(gamePath, 0o755); err != nil {
-			return 0, err
-		}
-		generated := renderGameYAML(plan, bundle, options)
-		existingGamePath := filepath.Join(existingPath, folder, "game.yaml")
-		if existing, err := catalogfs.ReadFile(existingGamePath); err == nil {
-			generated, err = mergeImportedGameYAML(string(existing), generated, plan, options)
+		generated, prepared := gameDocuments[folder]
+		delete(gameDocuments, folder)
+		if !prepared {
+			var err error
+			generated, err = importedGameDocument(existingPath, folder, plan, bundle, options)
 			if err != nil {
-				return 0, fmt.Errorf("merge %s: %w", existingGamePath, err)
+				return 0, err
 			}
-		} else if !os.IsNotExist(err) {
+		}
+		if err := write(filepath.Join(folder, "game.yaml"), generated); err != nil {
 			return 0, err
 		}
-		if err := writeFile(filepath.Join(gamePath, "game.yaml"), generated); err != nil {
-			return 0, err
-		}
-		writes++
 		fingerprints, err := renderFingerprintsYAML(plan, bundle)
 		if err != nil {
 			return 0, err
@@ -288,12 +405,43 @@ func writeImportFiles(targetPath, existingPath string, plan Plan, bundles []game
 		} else if !os.IsNotExist(err) {
 			return 0, err
 		}
-		if err := writeFile(filepath.Join(gamePath, "fingerprints.yaml"), fingerprints); err != nil {
+		if err := write(filepath.Join(folder, "fingerprints.yaml"), fingerprints); err != nil {
 			return 0, err
 		}
-		writes++
+	}
+	for _, folder := range slices.Sorted(maps.Keys(gameDocuments)) {
+		if err := write(filepath.Join(folder, "game.yaml"), gameDocuments[folder]); err != nil {
+			return 0, err
+		}
 	}
 	return writes, nil
+}
+
+func importedGameDocument(path, folder string, plan Plan, bundle gameBundle, options ImportOptions) (string, error) {
+	generated := renderGameYAML(plan, bundle, options)
+	name := filepath.Join(path, folder, "game.yaml")
+	existing, err := catalogfs.ReadFile(name)
+	if os.IsNotExist(err) {
+		return generated, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	merged, err := mergeImportedGameYAML(string(existing), generated, plan, options)
+	if err != nil {
+		return "", fmt.Errorf("merge %s: %w", name, err)
+	}
+	return merged, nil
+}
+
+func equivalentImportYAML(existing []byte, generated string) bool {
+	if string(existing) == generated {
+		return true
+	}
+	var before, after any
+	return yaml.Unmarshal(existing, &before) == nil &&
+		yaml.Unmarshal([]byte(generated), &after) == nil &&
+		reflect.DeepEqual(before, after)
 }
 
 func copyPlatformSnapshot(source, target string) error {
@@ -721,6 +869,10 @@ func authorityDisplayName(plan Plan) string {
 }
 
 func bundleGames(games []datGame) []gameBundle {
+	return bundleGamesBy(games, func(s string) (string, contentidentity.Profile) { return contentidentity.Analyze(s) })
+}
+
+func bundleGamesBy(games []datGame, analyze func(string) (string, contentidentity.Profile)) []gameBundle {
 	byID := map[string]datGame{}
 	referencedIDs := map[string]bool{}
 	for _, game := range games {
@@ -737,19 +889,19 @@ func bundleGames(games []datGame) []gameBundle {
 	grouped := map[string][]datGame{}
 	groupTitles := map[string]string{}
 	for _, game := range games {
-		title, content := contentidentity.Analyze(game.Name)
+		title, content := analyze(game.Name)
 		key := "title:" + title
 		if parentID := groupParentID(game); parentID != "" {
 			rootID := rootCloneID(parentID, byID)
 			key = "clone:" + rootID
 			if parent, ok := byID[rootID]; ok {
-				if parentTitle, parentContent := contentidentity.Analyze(parent.Name); parentContent.Key() == content.Key() {
+				if parentTitle, parentContent := analyze(parent.Name); parentContent.Key() == content.Key() {
 					title = parentTitle
 				}
 			}
 		} else if game.ID != "" && referencedIDs[game.ID] {
 			key = "clone:" + game.ID
-			title, _ = contentidentity.Analyze(game.Name)
+			title, _ = analyze(game.Name)
 		}
 		if title == "" {
 			title = game.Name
@@ -782,7 +934,7 @@ func bundleGames(games []datGame) []gameBundle {
 		sort.Slice(releases, func(i, j int) bool {
 			return releases[i].Name < releases[j].Name
 		})
-		_, content := contentidentity.Analyze(releases[0].Name)
+		_, content := analyze(releases[0].Name)
 		folderTitle := title
 		if content.Kind != "retail" && !content.Development() && content.Component == "" {
 			label := content.Kind
@@ -1294,6 +1446,10 @@ func minInt(a, b int) int {
 }
 
 func writeFile(path, contents string) error {
+	switch filepath.Base(path) {
+	case "game.yaml", "fingerprints.yaml":
+		return atomicfile.WriteV1CardFile(path, []byte(contents), 0o644)
+	}
 	return atomicfile.WriteFile(path, []byte(contents), 0o644)
 }
 

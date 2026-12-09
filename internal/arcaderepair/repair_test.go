@@ -44,7 +44,7 @@ func fixture(t *testing.T) (string, string, dat.ArcadeResult) {
 	}
 	zipFile(input, map[string]string{"mame.xml": `<mame build="0.289 (fixture)"><machine name="a" sourcefile="capcom/cps1.cpp"><description>Game (World)</description><rom name="a.rom" size="1" crc="12345678"/></machine><machine name="b" cloneof="a" sourcefile="capcom/cps1.cpp"><description>Game (Japan)</description><rom name="b.rom" size="1" crc="23456789"/></machine><machine name="c" sourcefile="capcom/cps1.cpp"><description>Untouched</description><rom name="c.rom" size="1" crc="34567890"/></machine><machine name="home"><description>Computer</description></machine></mame>`})
 	zipFile(classes, map[string]string{"mame.ini": ";; MAME.ini 0.289\n[ROOT_FOLDER]\na\nb\nc\n", "mess.ini": ";; MESS.ini 0.289\n[ROOT_FOLDER]\nhome\n", "category.ini": ";; CATEGORY.ini 0.289\n[Shooter / Misc.]\na\nb\nc\n[Computer / Home]\nhome\n"})
-	r, e := dat.ImportArcade(input, dat.ArcadeOptions{ImportOptions: dat.ImportOptions{DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: false})
+	r, e := dat.ImportArcade(input, dat.ArcadeOptions{ImportOptions: dat.ImportOptions{Schema: 1, DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: false})
 	if e != nil {
 		t.Fatal(e)
 	}

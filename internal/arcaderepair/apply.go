@@ -10,6 +10,7 @@ import (
 
 	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 )
 
 // Apply publishes exactly a prepared projection after rechecking every input
@@ -95,9 +96,15 @@ func applyReview(root, reviewFile string, rename func(string, string) error) (ba
 				return e
 			}
 			for _, from := range g.Sources {
+				if e := catalogschema.CheckCard(filepath.Join(root, "platforms", "Arcade", from)); e != nil {
+					return e
+				}
 				if e := checkTree(filepath.Join(root, "platforms", "Arcade", from), g.Before[from]); e != nil {
 					return e
 				}
+			}
+			if e := catalogschema.CheckCard(filepath.Join(review, "staged", "platforms", "Arcade", g.Target)); e != nil {
+				return e
 			}
 			if e := checkTree(filepath.Join(review, "staged", "platforms", "Arcade", g.Target), g.After); e != nil {
 				return e

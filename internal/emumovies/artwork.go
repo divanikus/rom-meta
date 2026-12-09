@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"sync"
 
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/fetchstate"
 	"rommeta/internal/platformnames"
 	"rommeta/internal/store"
@@ -25,6 +27,7 @@ import (
 
 // ArtworkOptions controls EmuMovies artwork package planning and fetching.
 type ArtworkOptions struct {
+	CatalogRoot      string // Optional isolated catalog. Credentials, caches and reports stay under DataRoot.
 	DataRoot         string
 	MediaTypes       []string
 	Platform         string
@@ -104,6 +107,7 @@ type artworkPackagePart struct {
 }
 
 type artworkFileCandidate struct {
+	SourceRoot    string
 	Platform      string
 	Game          string
 	GamePath      string
@@ -155,7 +159,7 @@ func FetchArtwork(options ArtworkOptions) (result ArtworkResult, returnErr error
 		defer transfers.Done()
 		progress = taskprogress.Func(transfers.Progress)
 	}
-	gameSet, err := readCatalogGameSet(dataRoot, options.Platform, progress)
+	gameSet, err := readCatalogGameSet(cmp.Or(options.CatalogRoot, dataRoot), options.Platform, progress)
 	if err != nil {
 		return ArtworkResult{}, err
 	}
@@ -1212,6 +1216,7 @@ func indexArtworkFiles(dataRoot string, packages []artworkPackage, platformGames
 				}
 				return nil
 			}
+			candidate.SourceRoot = dataRoot
 			candidates = append(candidates, candidate)
 			return nil
 		})
@@ -1374,6 +1379,9 @@ func materializeArtworkFiles(candidates []artworkFileCandidate, progressCallback
 		} else if !os.IsNotExist(err) {
 			return result, err
 		}
+		if err := catalogschema.CheckCard(candidate.GamePath); err != nil {
+			return result, err
+		}
 		if err := copyFile(candidate.SourcePathAbs(), candidate.Target); err != nil {
 			if !errors.Is(err, errInvalidCachedArtwork) {
 				return result, err
@@ -1392,7 +1400,7 @@ func materializeArtworkFiles(candidates []artworkFileCandidate, progressCallback
 var errInvalidCachedArtwork = errors.New("invalid cached artwork source")
 
 func (candidate artworkFileCandidate) SourcePathAbs() string {
-	return filepath.Join(extractedPackageDir(candidate.DataRoot(), artworkPackage{
+	return filepath.Join(extractedPackageDir(cmp.Or(candidate.SourceRoot, candidate.DataRoot()), artworkPackage{
 		Platform:  candidate.Platform,
 		Name:      candidate.SourcePackage,
 		MediaType: candidate.MediaType,

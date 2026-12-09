@@ -16,9 +16,13 @@ import (
 	"gopkg.in/yaml.v3"
 	_ "modernc.org/sqlite"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogmodel"
 	"rommeta/internal/catalogrules"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
+
+const lookupSchemaVersion = 7
 
 type LookupIndexStats struct{ Games, Cached, Rebuilt int }
 type lookupFingerprint struct {
@@ -29,6 +33,7 @@ type lookupFingerprint struct {
 	SHA1, SHA256, MD5, CRC string
 }
 type lookupEntry struct {
+	Native                            *nativeSummary `json:",omitempty"`
 	ExportCanonical, ExportShortNames []string
 	ExportNames                       []string
 	CompleteGameNames                 []string
@@ -105,7 +110,7 @@ func openLookupDisk(dir, root, platform string) *lookupDisk {
 		}
 		digest := sha256.Sum256(payload)
 		var entry lookupEntry
-		if hex.EncodeToString(digest[:]) != checksum || json.Unmarshal(payload, &entry) != nil || entry.SchemaVersion != 4 {
+		if hex.EncodeToString(digest[:]) != checksum || json.Unmarshal(payload, &entry) != nil || entry.SchemaVersion != lookupSchemaVersion {
 			continue
 		}
 		c.rows[folder] = lookupRow{stamp, entry}
@@ -243,12 +248,28 @@ func lookupDocument(root, name string) (*yaml.Node, string, error) {
 	return doc.Root(), hex.EncodeToString(sum[:]), nil
 }
 func readLookupEntry(root, path string) (lookupEntry, error) {
-	entry := lookupEntry{SchemaVersion: 4, CompleteReleaseNames: map[string][]string{}, CompleteVariantNames: map[string][]string{}, ReleaseNames: map[string][]string{}, VariantNames: map[string][]string{}}
+	entry := lookupEntry{SchemaVersion: lookupSchemaVersion, CompleteReleaseNames: map[string][]string{}, CompleteVariantNames: map[string][]string{}, ReleaseNames: map[string][]string{}, VariantNames: map[string][]string{}}
 	doc, digest, err := lookupDocument(root, filepath.Join(path, "game.yaml"))
 	if os.IsNotExist(err) {
 		return entry, nil
 	}
 	if err != nil {
+		return entry, err
+	}
+	version, err := catalogschema.ExplicitNodeVersion(doc)
+	if err != nil {
+		return entry, err
+	}
+	if version == 2 {
+		entry.GameDigest = digest
+		fps, fpDigest, e := lookupDocument(root, filepath.Join(path, "fingerprints.yaml"))
+		if e != nil && !os.IsNotExist(e) {
+			return entry, e
+		}
+		entry.FingerprintDigest = fpDigest
+		return readNativeEntry(doc, fps, path, entry)
+	}
+	if err = catalogschema.RequireV1Node(doc); err != nil {
 		return entry, err
 	}
 	if _, err := catalogyaml.Variants(doc); err != nil {
@@ -268,6 +289,9 @@ func readLookupEntry(root, path string) (lookupEntry, error) {
 	}
 	if err == nil {
 		entry.FingerprintDigest = digest
+		if err = catalogschema.RequireV1Node(fps); err != nil {
+			return entry, err
+		}
 		if err = indexFingerprints(index, g, fps); err != nil {
 			return entry, err
 		}
@@ -329,6 +353,11 @@ func (e lookupEntry) add(index *catalogIndex, path string) *game {
 		return nil
 	}
 	g := &game{path: path, name: e.Title, documentDigest: e.GameDigest, media: &index.media}
+	if e.Native != nil {
+		g.native = true
+		e.Native.add(index, g)
+		return g
+	}
 	if index.ExportNames == nil {
 		index.ExportNames = map[string][]*game{}
 	}
@@ -397,6 +426,8 @@ func (catalog *LookupCatalog) openIndex(resolver *LookupResolver, folder string)
 	} else if catalog.requireIndexWrite {
 		return fmt.Errorf("cannot create or open platform index")
 	}
+	addonTargets := map[string]string{}
+	validateLinks := false
 	updates := map[string]lookupRow{}
 	seen := map[string]bool{}
 	if resolver.index == nil {
@@ -408,7 +439,7 @@ func (catalog *LookupCatalog) openIndex(resolver *LookupResolver, folder string)
 				return err
 			}
 		}
-		if !item.IsDir() || strings.HasPrefix(item.Name(), ".") || strings.HasPrefix(item.Name(), "_") || catalogrules.IsIgnoredGameFolder(item.Name()) {
+		if !catalogfs.IsCardDir(folder, item) || catalogrules.IsIgnoredGameFolder(item.Name()) {
 			continue
 		}
 		path, err := realPath(filepath.Join(folder, item.Name()))
@@ -450,6 +481,16 @@ func (catalog *LookupCatalog) openIndex(resolver *LookupResolver, folder string)
 			updates[item.Name()] = lookupRow{before, entry}
 			resolver.IndexStats.Rebuilt++
 		}
+		if n := entry.Native; n != nil {
+			if n.AddonFor != "" {
+				addonTargets[item.Name()] = n.AddonFor
+			}
+			for _, owner := range n.Owners {
+				for _, slot := range owner.Slots {
+					validateLinks = validateLinks || slot.Card != ""
+				}
+			}
+		}
 		if game := entry.add(resolver.index, path); game != nil {
 			resolver.games = append(resolver.games, game)
 		}
@@ -459,6 +500,18 @@ func (catalog *LookupCatalog) openIndex(resolver *LookupResolver, folder string)
 		}
 		if entry.FingerprintDigest != "" {
 			resolver.DocumentDigests[filepath.ToSlash(filepath.Join(relative, "fingerprints.yaml"))] = entry.FingerprintDigest
+		}
+	}
+	// Direct links need only the exact folder identities from the summaries.
+	// A missing base stays portable. Cross-card slots require full validation.
+	for card, target := range addonTargets {
+		if addonTargets[target] != "" {
+			return fmt.Errorf("%s: addon_for card %q is itself an add-on", card, target)
+		}
+	}
+	if validateLinks {
+		if _, err := catalogmodel.ReadPlatform(folder); err != nil {
+			return err
 		}
 	}
 	err = cache.save(updates, seen)

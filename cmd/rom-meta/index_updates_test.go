@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"rommeta/internal/catalogchanges"
@@ -54,7 +55,18 @@ func TestCLIImportAutomaticallyMaintainsIndex(t *testing.T) {
 		t.Fatal(code)
 	}
 	again, err := os.ReadFile(filepath.Join(data, catalogchanges.RevisionFile))
+	if err != nil || string(marker) != string(again) {
+		t.Fatal("unchanged import published a revision", err)
+	}
+	updated := strings.Replace(xml, "</datafile>", "<game name='Second (USA)'><rom name='Second.nes' size='5' crc='87654321'/></game></datafile>", 1)
+	if err := os.WriteFile(file, []byte(updated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCommand(); code != 0 {
+		t.Fatal(code)
+	}
+	again, err = os.ReadFile(filepath.Join(data, catalogchanges.RevisionFile))
 	if err != nil || string(marker) == string(again) {
-		t.Fatal("second command not signalled", err)
+		t.Fatal("changed import did not publish a revision", err)
 	}
 }

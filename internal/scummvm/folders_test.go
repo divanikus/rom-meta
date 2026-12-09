@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"rommeta/internal/catalogcache"
-	"rommeta/internal/catalogyaml"
 )
 
 func TestNewFolderNamesUseTitlesAndQualifyOnlyCollisions(t *testing.T) {
@@ -21,7 +20,7 @@ func TestNewFolderNamesUseTitlesAndQualifyOnlyCollisions(t *testing.T) {
 	if _, err := Import(options); err != nil {
 		t.Fatal(err)
 	}
-	cards, err := readExisting(filepath.Join(options.DataRoot, "platforms", Platform))
+	cards, err := readExistingGames(filepath.Join(options.DataRoot, "platforms", Platform))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +36,7 @@ func TestNewFolderNamesUseTitlesAndQualifyOnlyCollisions(t *testing.T) {
 	if _, err := Import(options); err != nil {
 		t.Fatal(err)
 	}
-	cards, _ = readExisting(filepath.Join(options.DataRoot, "platforms", Platform))
+	cards, _ = readExistingGames(filepath.Join(options.DataRoot, "platforms", Platform))
 	if got := filepath.Base(filepath.Dir(cards["agi:one"].path)); got != "Same title [agi - one]" {
 		t.Fatalf("engine filtering changed collision decision: %s", got)
 	}
@@ -50,10 +49,10 @@ func TestRenameFoldersPreservesBundlesAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	platformPath := filepath.Join(options.DataRoot, "platforms", Platform)
-	cards, _ := readExisting(platformPath)
+	cards, _ := readExistingGames(platformPath)
 	for id, card := range cards {
 		var provenance origin
-		if err := catalogyaml.Value(card.document.Root(), "scummvm").Decode(&provenance); err != nil {
+		if err := card.origins[0].Decode(&provenance); err != nil {
 			t.Fatal(err)
 		}
 		name := qualifiedFolder(provenance.ListTitle, id)
@@ -167,7 +166,7 @@ func TestRenameFolderPathsStayInsidePlatform(t *testing.T) {
 
 func folderBundleContents(t *testing.T, root string) map[string]map[string]string {
 	t.Helper()
-	cards, err := readExisting(root)
+	cards, err := readExistingGames(root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -41,12 +41,20 @@ func (r *ExportResolver) resolveCHD(input ExportInput, profile Profile) (Record,
 	record.Representation, record.Size, record.Disc = "chd-container", discSize(input.Disc), input.Disc
 	// A possible whole-container fingerprint may disagree with either header or
 	// filename identity. Ask the local reader for bytes before choosing any target.
+	if r.index.native != nil && r.index.native.containerSizes[record.Size] {
+		record.HashRequired = []string{input.ROM}
+		record.Reason = "disc set container fingerprints require a full-file hash"
+		return record, nil
+	}
 	for _, fp := range r.index.BySize[record.Size] {
 		if fp.chd {
 			record.HashRequired = []string{input.ROM}
 			record.Reason = "CHD container fingerprints require a full-file hash"
 			return record, nil
 		}
+	}
+	if holdAddon(r.index, &record) {
+		return record, nil
 	}
 	matched, err := bindVariantCHD(r.Root, r.index, &record, profile, r.System)
 	if err != nil {

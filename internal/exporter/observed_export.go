@@ -199,7 +199,7 @@ func (r *ExportResolver) newPlan(profile Profile) *Plan {
 	return &Plan{PlatformName: r.PlatformName, SchemaVersion: 1, Target: "es-de", Platform: r.Platform, System: r.System, DataRoot: r.Root, Profile: profile, Records: []Record{}}
 }
 
-func (r *ExportResolver) resolve(input ExportInput, profile Profile) (Record, error) {
+func (r *ExportResolver) resolveInput(input ExportInput, profile Profile) (Record, error) {
 	record := exportRecord(input)
 	if input.Kind == "unsupported" {
 		record.Status, record.Reason = "unsupported", input.Reason
@@ -217,6 +217,9 @@ func (r *ExportResolver) resolve(input ExportInput, profile Profile) (Record, er
 		return r.resolvePlaylist(input, profile)
 	case "serial":
 		record.Representation = "ps3-serial-file"
+		if holdAddon(r.index, &record) {
+			return record, nil
+		}
 		err := nameFallback(r.Root, r.index, &record, profile, r.System)
 		record.Warnings = append(record.Warnings, "PS3 serial-file title binding does not validate the serial against a PSN catalog or installed RPCS3 game")
 		return record, err
@@ -232,16 +235,20 @@ func (r *ExportResolver) resolve(input ExportInput, profile Profile) (Record, er
 	if input.Representation == "romset-payload" {
 		record.Representation = input.Representation
 	}
-	if ext == ".chd" && input.Disc != nil {
+	if ext == ".chd" {
 		record.Representation = "chd-container"
 		record.Disc = input.Disc
+	}
+	if holdAddon(r.index, &record) {
+		return record, nil
+	}
+	if ext == ".chd" && input.Disc != nil {
 		matched, err := bindVariantCHD(r.Root, r.index, &record, profile, r.System)
 		if err != nil || matched {
 			return record, err
 		}
 	}
 	if ext == ".chd" {
-		record.Representation = "chd-container"
 		record.Warnings = append(record.Warnings, "CHD container hashes are not raw-disc or Redump track hashes; no decompression/integrity check is performed")
 	}
 	if r.System == "ps3" || r.System == "xbox" || r.System == "xbox360" {
@@ -260,7 +267,7 @@ func finishExportPlan(plan *Plan) error {
 		case "matched":
 			plan.Matched++
 			switch record.MatchedBy {
-			case "hash", "playlist-hash":
+			case "hash", "playlist-hash", "disc-hash":
 				plan.HashMatches++
 			case "name", "catalog-name", "arcade-set-name", "playlist-name":
 				plan.NameMatches++

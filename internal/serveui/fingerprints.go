@@ -32,7 +32,7 @@ func (s *server) fingerprints(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	platform, folder := strings.TrimSpace(q.Get("platform")), strings.TrimSpace(q.Get("game"))
-	if !safeCatalogName(platform) || !safeCatalogName(folder) || catalogrules.IsIgnoredGameFolder(folder) {
+	if !safeCatalogName(platform) || !s.safeGameName(platform, folder) || catalogrules.IsIgnoredGameFolder(folder) {
 		writeError(w, 400, fmt.Errorf("valid platform and game are required"))
 		return
 	}
@@ -50,8 +50,9 @@ func (s *server) fingerprints(w http.ResponseWriter, r *http.Request) {
 			*entry.value = number
 		}
 	}
+	edition, disc := q.Get("edition"), q.Get("disc")
 	release, variant, search := q.Get("release"), q.Get("variant"), strings.ToLower(strings.TrimSpace(q.Get("q")))
-	if limit < 1 || limit > 200 || utf8.RuneCountInString(search) > 256 || release != "" && variant != "" {
+	if limit < 1 || limit > 200 || utf8.RuneCountInString(search) > 256 || (release != "" || edition != "") && (variant != "" || disc != "") || variant != "" && disc != "" {
 		writeError(w, 400, fmt.Errorf("invalid fingerprint filter or page"))
 		return
 	}
@@ -78,7 +79,20 @@ func (s *server) fingerprints(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	all, err := catalogcache.ReadFingerprints(path)
+	if found.SchemaVersion == 2 && release != "" && edition == "" {
+		count := 0
+		for _, r := range found.Releases {
+			if r.Name == release {
+				count++
+			}
+		}
+		if count > 1 {
+			writeError(w, 400, fmt.Errorf("ambiguous release %q, specify edition", release))
+			return
+		}
+	}
+	bundle, err := catalogcache.ReadGameBundle(s.root, found.Platform, folder)
+	all := bundle.Fingerprints
 	if err != nil {
 		writeError(w, 500, err)
 		return
@@ -88,10 +102,10 @@ func (s *server) fingerprints(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		if release != "" && fp.Release != release || variant != "" && fp.Variant != variant {
+		if edition != "" && fp.Edition != edition || disc != "" && fp.Disc != disc || release != "" && fp.Release != release || variant != "" && fp.Variant != variant {
 			continue
 		}
-		if search != "" && !strings.Contains(strings.ToLower(strings.Join([]string{fp.Name, fp.Release, fp.Variant, fp.CRC32, fp.MD5, fp.SHA1, fp.SHA256}, " ")), search) {
+		if search != "" && !strings.Contains(strings.ToLower(strings.Join([]string{fp.Name, fp.Edition, fp.Release, fp.Disc, fp.Variant, fp.CRC32, fp.MD5, fp.SHA1, fp.SHA256}, " ")), search) {
 			continue
 		}
 		index := response.Total

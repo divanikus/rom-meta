@@ -23,6 +23,22 @@ import (
 	"rommeta/internal/store"
 )
 
+// Maintenance identifies temporary projections while review hashes and reports
+// continue to name the original catalog.
+type Maintenance struct {
+	Links         map[ReviewAddress]ReviewTarget
+	RelationNames map[string]string
+}
+
+type ReviewAddress struct {
+	Game, Edition string
+}
+
+type ReviewTarget struct {
+	ViewPath, SourcePath string
+	InheritedIGDB        bool
+}
+
 type linkReview struct {
 	SchemaVersion int               `json:"schema_version"`
 	Platform      string            `json:"platform"`
@@ -31,6 +47,7 @@ type linkReview struct {
 }
 type linkReviewEntry struct {
 	Game           string   `json:"game"`
+	Edition        string   `json:"edition,omitempty"`
 	ExpectedSHA256 string   `json:"expected_sha256"`
 	FromID         int64    `json:"from_id"`
 	Action         string   `json:"action"`
@@ -41,6 +58,12 @@ type linkReviewEntry struct {
 
 func (e linkReviewEntry) decision() providerrefs.IGDBDecision {
 	return providerrefs.IGDBDecision{Source: "hasheous", FromID: e.FromID, Action: e.Action, ToID: e.ToID, Reason: e.Reason, Evidence: e.Evidence}
+}
+func (e linkReviewEntry) label() string {
+	if e.Edition != "" {
+		return e.Game + " / " + e.Edition
+	}
+	return e.Game
 }
 func (e linkReviewEntry) target() int64 {
 	if e.Action == "suppress" {
@@ -78,16 +101,24 @@ func loadLinkReview(options ImportOptions) (string, linkReview, error) {
 	if dec.Decode(&extra) != io.EOF {
 		return "", review, fmt.Errorf("review must contain exactly one JSON object")
 	}
-	if review.SchemaVersion != 1 || review.PlatformID < 1 || review.Platform == "" || options.Platform != review.Platform || len(review.Entries) < 1 || len(review.Entries) > 500 {
+	version := 1
+	if options.Maintenance != nil {
+		version = 2
+	}
+	if review.SchemaVersion != version || review.PlatformID < 1 || review.Platform == "" || options.Platform != review.Platform || len(review.Entries) < 1 || len(review.Entries) > 500 {
 		return "", review, fmt.Errorf("review schema/platform/count differs from explicit --platform")
 	}
-	seen := map[string]bool{}
+	seen := map[ReviewAddress]bool{}
 	for _, entry := range review.Entries {
+		key := ReviewAddress{Game: entry.Game, Edition: entry.Edition}
+		if (version == 2) != (entry.Edition != "") {
+			return "", review, fmt.Errorf("reviewed edition required for schema 2 only: %s", entry.Game)
+		}
 		parts := strings.Split(entry.Game, "/")
-		if len(parts) != 3 || parts[0] != "platforms" || parts[1] != review.Platform || parts[2] == "" || parts[2] == "." || parts[2] == ".." || strings.ContainsAny(entry.Game, `\:`) || seen[entry.Game] {
+		if len(parts) != 3 || parts[0] != "platforms" || parts[1] != review.Platform || parts[2] == "" || parts[2] == "." || parts[2] == ".." || strings.ContainsAny(entry.Game, `\:`) || seen[key] {
 			return "", review, fmt.Errorf("invalid or duplicate reviewed card path: %s", entry.Game)
 		}
-		seen[entry.Game] = true
+		seen[key] = true
 		h, err := hex.DecodeString(entry.ExpectedSHA256)
 		if err != nil || len(h) != 32 || entry.FromID < 1 {
 			return "", review, fmt.Errorf("invalid reviewed SHA/ID: %s", entry.Game)
@@ -104,6 +135,20 @@ func loadLinkReview(options ImportOptions) (string, linkReview, error) {
 		}
 	}
 	return root, review, nil
+}
+
+// NativeLinkReviewAddresses validates a native review before building its views.
+func NativeLinkReviewAddresses(options ImportOptions) ([]ReviewAddress, error) {
+	options.Maintenance = &Maintenance{}
+	_, review, err := loadLinkReview(options)
+	if err != nil {
+		return nil, err
+	}
+	addresses := make([]ReviewAddress, 0, len(review.Entries))
+	for _, entry := range review.Entries {
+		addresses = append(addresses, ReviewAddress{Game: entry.Game, Edition: entry.Edition})
+	}
+	return addresses, nil
 }
 
 func linkReferences(doc *catalogyaml.Document) ([]providerrefs.IGDBDecision, error) {
@@ -308,19 +353,32 @@ func refreshLinks(options ImportOptions) (ImportResult, error) {
 		return result, e
 	}
 	type work struct {
-		entry         linkReviewEntry
-		path          string
-		before, after []byte
+		entry                   linkReviewEntry
+		path, source            string
+		before, after, original []byte
 	}
 	pending := []work{}
 	ids := map[int]bool{}
 	for _, entry := range review.Entries {
 		path := filepath.Join(root, filepath.FromSlash(entry.Game), "game.yaml")
+		source := path
+		var inherited bool
+		if options.Maintenance != nil {
+			target, ok := options.Maintenance.Links[ReviewAddress{Game: entry.Game, Edition: entry.Edition}]
+			if !ok {
+				return result, fmt.Errorf("unknown reviewed card or edition: %s", entry.label())
+			}
+			path, source, inherited = target.ViewPath, target.SourcePath, target.InheritedIGDB
+		}
 		resolved, err := catalogfs.EvalSymlinks(path)
 		if err != nil {
 			return result, err
 		}
-		absRoot, err := catalogfs.EvalSymlinks(root)
+		viewRoot := root
+		if options.Maintenance != nil {
+			viewRoot = options.CatalogRoot
+		}
+		absRoot, err := catalogfs.EvalSymlinks(viewRoot)
 		if err != nil {
 			return result, err
 		}
@@ -334,17 +392,27 @@ func refreshLinks(options ImportOptions) (ImportResult, error) {
 		}
 		done, err := linkState(data, entry, review.PlatformID)
 		if err != nil {
-			return result, fmt.Errorf("%s: %w", entry.Game, err)
+			return result, fmt.Errorf("%s: %w", entry.label(), err)
 		}
 		if done {
 			result.SkippedExistingCount++
-			result.LinkRows = append(result.LinkRows, entry.Game+" | unchanged")
+			result.LinkRows = append(result.LinkRows, entry.label()+" | unchanged")
 			continue
 		}
-		if shaBytes(data) != strings.ToLower(entry.ExpectedSHA256) {
-			return result, fmt.Errorf("%s: source SHA differs; prepare a fresh reviewed input", entry.Game)
+		original := data
+		if source != path {
+			original, err = catalogfs.ReadFile(source)
+			if err != nil {
+				return result, err
+			}
 		}
-		pending = append(pending, work{entry: entry, path: path, before: data})
+		if shaBytes(original) != strings.ToLower(entry.ExpectedSHA256) {
+			return result, fmt.Errorf("%s: source SHA differs; prepare a fresh reviewed input", entry.label())
+		}
+		if inherited {
+			return result, fmt.Errorf("%s: inherited IGDB snapshot cannot be changed by an edition review", entry.label())
+		}
+		pending = append(pending, work{entry: entry, path: path, source: source, before: data, original: original})
 		if entry.target() > 0 {
 			ids[int(entry.target())] = true
 		}
@@ -408,24 +476,24 @@ func refreshLinks(options ImportOptions) (ImportResult, error) {
 				platformOK = platformOK || p.ID == review.PlatformID && platformMatches(review.Platform, []apiNamed{p}, []string{p.Name}, options.PlatformRegistry)
 			}
 			if int64(game.ID) != target || !platformOK || !linkSlug.MatchString(game.Slug) || game.Name == "" || game.URL != "https://www.igdb.com/games/"+game.Slug {
-				return result, fmt.Errorf("%s: official ID/platform/slug/page failed review", item.entry.Game)
+				return result, fmt.Errorf("%s: official ID/platform/slug/page failed review", item.entry.label())
 			}
 		}
 		item.after, e = updateLinks(item.before, item.entry, game)
 		if e != nil {
-			return result, fmt.Errorf("%s: %w", item.entry.Game, e)
+			return result, fmt.Errorf("%s: %w", item.entry.label(), e)
 		}
 		complete, err := linkState(item.after, item.entry, review.PlatformID)
 		if err != nil || !complete {
-			return result, fmt.Errorf("%s: incomplete identity-link projection: %v", item.entry.Game, err)
+			return result, fmt.Errorf("%s: incomplete identity-link projection: %v", item.entry.label(), err)
 		}
-		result.LinkRows = append(result.LinkRows, fmt.Sprintf("%s | %s | %d -> %d | %s", item.entry.Game, item.entry.Action, item.entry.FromID, target, game.Slug))
+		result.LinkRows = append(result.LinkRows, fmt.Sprintf("%s | %s | %d -> %d | %s", item.entry.label(), item.entry.Action, item.entry.FromID, target, game.Slug))
 	}
 	// Recheck the complete write set before the first mutation; each atomic write
 	// also rechecks its input. This is resumable, not a multi-file transaction.
 	for _, item := range pending {
-		data, err := catalogfs.ReadFile(item.path)
-		if err != nil || shaBytes(data) != shaBytes(item.before) {
+		data, err := catalogfs.ReadFile(item.source)
+		if err != nil || shaBytes(data) != shaBytes(item.original) {
 			return result, fmt.Errorf("source changed before first write")
 		}
 	}
@@ -439,7 +507,7 @@ func refreshLinks(options ImportOptions) (ImportResult, error) {
 			if err != nil {
 				return result, err
 			}
-			if err = atomicfile.WriteFile(item.path, item.after, info.Mode().Perm()); err != nil {
+			if err = atomicfile.WriteV1CardFile(item.path, item.after, info.Mode().Perm()); err != nil {
 				return result, err
 			}
 			result.WrittenFileCount++

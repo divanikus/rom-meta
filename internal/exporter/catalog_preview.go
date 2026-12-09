@@ -7,12 +7,16 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	cm "rommeta/internal/catalogmodel"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
 
 // CatalogPreview is a metadata projection, never a ROM match or native merge plan.
 // Media descriptors are selected without opening their payloads.
 type CatalogPreview struct {
+	AddonFor     string                 `json:"addon_for,omitempty"`
+	Edition      string                 `json:"edition,omitempty"`
 	Release      string                 `json:"release,omitempty"`
 	Variant      string                 `json:"variant,omitempty"`
 	Fields       map[string]Value       `json:"fields"`
@@ -26,6 +30,12 @@ type CatalogPreview struct {
 // An absent edition uses the declared default or the sole release. Multiple
 // releases without a default remain game-scoped instead of guessing an edition.
 func PreviewCatalog(ctx context.Context, root, gamePath string, node *yaml.Node, profile Profile, release, variant string) (CatalogPreview, error) {
+	return PreviewCatalogEdition(ctx, root, gamePath, node, profile, "", release, variant)
+}
+
+// PreviewCatalogEdition uses qualified native keys. An unqualified release
+// must be unique, even when one edition is marked as the display default.
+func PreviewCatalogEdition(ctx context.Context, root, gamePath string, node *yaml.Node, profile Profile, edition, release, variant string) (CatalogPreview, error) {
 	if err := ctx.Err(); err != nil {
 		return CatalogPreview{}, err
 	}
@@ -44,10 +54,40 @@ func PreviewCatalog(ctx context.Context, root, gamePath string, node *yaml.Node,
 	if !within(root, gamePath) {
 		return CatalogPreview{}, fmt.Errorf("game path escapes catalog root")
 	}
+	version, err := catalogschema.ExplicitNodeVersion(node)
+	if err != nil {
+		return CatalogPreview{}, err
+	}
+	g := &game{path: gamePath, name: field(node, "title"), root: node, context: ctx, media: &mediaInventory{}, mediaReasons: map[string]MediaReason{}}
+	var addonFor string
+	if version == 2 {
+		data, err := yaml.Marshal(node)
+		if err != nil {
+			return CatalogPreview{}, err
+		}
+		c, err := cm.Decode(filepath.Base(gamePath), data, nil)
+		if err != nil {
+			return CatalogPreview{}, err
+		}
+		if c.Game.AddonFor != nil {
+			addonFor = c.Game.AddonFor.Card
+		}
+		edition, err = selectionEdition(c, edition, release, variant)
+		if err != nil {
+			return CatalogPreview{}, err
+		}
+		g, err = projectNativeGame(g, c, edition, release, variant)
+		if err != nil {
+			return CatalogPreview{}, err
+		}
+		node = g.root
+	} else if edition != "" {
+		return CatalogPreview{}, fmt.Errorf("edition requires a native card")
+	}
 	releases := catalogyaml.Value(node, "releases")
 	if variant == "" && release == "" {
 		release = field(node, "default_release")
-		if release == "" && releases != nil && len(releases.Content) == 2 {
+		if release == "" && !g.deferDefault && releases != nil && len(releases.Content) == 2 {
 			release = releases.Content[0].Value
 		}
 	}
@@ -57,12 +97,18 @@ func PreviewCatalog(ctx context.Context, root, gamePath string, node *yaml.Node,
 	if variant != "" && catalogyaml.Value(catalogyaml.Value(node, "variants"), variant) == nil {
 		return CatalogPreview{}, fmt.Errorf("unknown variant: %s", variant)
 	}
-	g := &game{path: gamePath, name: field(node, "title"), root: node, context: ctx, mediaReasons: map[string]MediaReason{}}
 	if g.name == "" {
 		g.name = filepath.Base(gamePath)
 	}
 	record := Record{}
 	if release == "" && variant == "" {
+		// Do not borrow artwork from the export policy's preferred set
+		// when the browser deliberately left the release unselected.
+		if edition != "" {
+			g.discOwners = nil
+		} else if len(g.discOwners) > 0 {
+			g.discRegions = catalogyaml.Strings(catalogyaml.Value(node, "regions"))
+		}
 		err = attachMetadataRecord(root, g, "", "", &record, profile, "")
 	} else {
 		err = attachFingerprintRecord(root, fingerprint{game: g, release: release, variant: variant}, &record, profile, "")
@@ -97,7 +143,10 @@ func PreviewCatalog(ctx context.Context, root, gamePath string, node *yaml.Node,
 	if err := ctx.Err(); err != nil {
 		return CatalogPreview{}, err
 	}
-	return CatalogPreview{Release: record.MetadataRelease, Variant: record.Variant, Fields: record.Fields, Media: record.Media, Warnings: record.Warnings, MediaReasons: reasons, record: record}, nil
+	if addonFor != "" {
+		record.Warnings = append(record.Warnings, "Add-on for "+addonFor+". Inventory only. No game launch will be exported.")
+	}
+	return CatalogPreview{AddonFor: addonFor, Edition: edition, Release: record.MetadataRelease, Variant: record.Variant, Fields: record.Fields, Media: record.Media, Warnings: record.Warnings, MediaReasons: reasons, record: record}, nil
 }
 
 // PreferredCatalogRelease previews region policy over catalog editions only.

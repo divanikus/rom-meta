@@ -12,6 +12,7 @@ import (
 	"rommeta/internal/catalogcache"
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/catalogrules"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/store"
 	"rommeta/internal/taskprogress"
 )
@@ -248,6 +249,10 @@ func PruneEmpty(options PruneOptions) (PruneResult, error) {
 		}
 		if !eligible {
 			return result, fmt.Errorf("refusing to delete changed or non-empty game folder: %s", game.Path)
+		}
+		// A legacy placeholder can still have a newer fingerprint register.
+		if err := catalogschema.CheckCard(game.Path); err != nil {
+			return result, err
 		}
 		if err := catalogfs.RemoveAll(game.Path); err != nil {
 			return PruneResult{}, err

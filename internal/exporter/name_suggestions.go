@@ -8,8 +8,11 @@ import (
 
 // NameSuggestion proposes metadata, without binding a release, variant or hash.
 type NameSuggestion struct {
-	Game  string `json:"game"`
-	Title string `json:"title"`
+	Edition string `json:"edition,omitempty"`
+	Release string `json:"release,omitempty"`
+	Variant string `json:"variant,omitempty"`
+	Game    string `json:"game"`
+	Title   string `json:"title"`
 }
 
 // Only full normalized titles/aliases qualify. Never expand short series names,

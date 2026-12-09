@@ -2,6 +2,7 @@ package screenscraper
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"rommeta/internal/fingerprintselect"
 	"rommeta/internal/metadate"
 	"rommeta/internal/platformnames"
+	"rommeta/internal/providerrefs"
 	"rommeta/internal/sourceurl"
 	"rommeta/internal/sourceyaml"
 	"rommeta/internal/store"
@@ -31,7 +33,8 @@ import (
 
 // ImportOptions controls ScreenScraper metadata enrichment.
 type ImportOptions struct {
-	VerifyPlatform   bool // Resolve provider identity before any game lookup or write.
+	VerifyPlatform   bool   // Resolve provider identity before any game lookup or write.
+	CatalogRoot      string // Optional isolated catalog. Credentials, caches and reports stay under DataRoot.
 	DataRoot         string
 	Platform         string
 	PlatformRegistry *platformnames.Registry
@@ -266,7 +269,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 			progress(snapshot)
 		}
 	})
-	platformCount, gameCount, err := streamCatalogGames(dataRoot, options.Platform, "screenscraper", options.ForceOverwrite, streamProgress, func(game catalogGame) error {
+	platformCount, gameCount, err := streamCatalogGames(cmp.Or(options.CatalogRoot, dataRoot), options.Platform, "screenscraper", options.ForceOverwrite, streamProgress, func(game catalogGame) error {
 		if !options.ForceOverwrite && catalogcache.HasSource(game.Sources, "screenscraper") {
 			result.SkippedExistingCount++
 			return nil
@@ -566,15 +569,11 @@ func searchBestMatch(client *http.Client, settings sourceSettings, game catalogG
 // ScreenScraper uses shared non-game buckets for unrelated ROMs. They must
 // never become game identities, even when their ROM list contains our hash.
 func isNonGameMetadata(metadata gameMetadata) bool {
-	isBucket := func(title string) bool {
-		title = strings.ToLower(strings.TrimSpace(title))
-		return title == "#nongame" || strings.HasPrefix(title, "zzz(notgame):")
-	}
-	if isBucket(metadata.Title) {
+	if providerrefs.ScreenScraperNonGameTitle(metadata.Title) {
 		return true
 	}
 	for _, title := range metadata.AlternateTitles {
-		if isBucket(title) {
+		if providerrefs.ScreenScraperNonGameTitle(title) {
 			return true
 		}
 	}

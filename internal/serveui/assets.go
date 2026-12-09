@@ -15,14 +15,20 @@ var catalogFoldJS string
 //go:embed static/catalog-edit.js
 var catalogInlineJS string
 
+//go:embed static/catalog-disc-set.js
+var catalogDiscSetJS string
+
 //go:embed static/catalog-register.js
-var catalogRegisterJS string
+var catalogRegisterFormJS string
 
 //go:embed static/catalog-edit.css
 var catalogEditCSS string
 
 //go:embed static/library.js
-var libraryJS string
+var libraryMainJS string
+
+//go:embed static/catalog-history.js
+var catalogHistoryJS string
 
 //go:embed static/library.css
 var libraryCSS string
@@ -41,7 +47,9 @@ var exportProfileJS string
 
 // Keep the existing URLs and evaluation order: no frontend build step or extra
 // requests are needed after splitting the source by workflow responsibility.
+var libraryJS = libraryMainJS + "\n" + catalogHistoryJS
 var catalogEditJS = catalogFoldJS + catalogInlineJS
+var catalogRegisterJS = catalogDiscSetJS + "\n" + catalogRegisterFormJS
 var nativeExportJS = exportSetupJS + exportReviewJS + exportProfileJS
 
 func registerStaticAssets(mux *http.ServeMux) {

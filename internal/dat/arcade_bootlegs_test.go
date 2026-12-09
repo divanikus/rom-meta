@@ -101,7 +101,7 @@ func TestArcadeAlienBootlegsImport(t *testing.T) {
 		"mess.ini":     ";; MESS.ini 0.289\n[ROOT_FOLDER]\nhome\n",
 		"category.ini": ";; CATEGORY.ini 0.289\n[Fighter / 2.5D]\n" + names.String() + "[System / BIOS]\nmegatech\n[Computer / Home]\nhome\n",
 	})
-	options := ArcadeOptions{ImportOptions: ImportOptions{DataRoot: root, Apply: true, RegionPriority: []string{"USA", "World", "Europe", "Japan"}}, ClassificationPath: classes, Fold: true}
+	options := ArcadeOptions{ImportOptions: ImportOptions{Schema: 1, DataRoot: root, Apply: true, RegionPriority: []string{"USA", "World", "Europe", "Japan"}}, ClassificationPath: classes, Fold: true}
 	r, err := ImportArcade(input, options)
 	if err != nil {
 		t.Fatal(err)

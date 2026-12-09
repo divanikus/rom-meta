@@ -92,6 +92,9 @@ rom-meta dat import "/path/to/platform.dat-or-zip" --data-root "/path/to/catalog
 rom-meta sources list --data-root "/path/to/catalog"
 ```
 
+Imports create new platforms in [schema 2](docs/catalog-v2.md) and keep the
+current format on refresh. Use `--schema 1` to create a legacy platform.
+
 Follow [source setup](docs/source-setup.md) for accounts/credentials and
 `config/sources.yaml`. Then preview enrichment, apply and review folds:
 
@@ -120,8 +123,8 @@ available in the header. The examples below use original demonstration data.
 
 ### Import a DAT
 
-Use **+** beside Platforms to upload a DAT or ZIP. Review the platform, game,
-release and fingerprint counts before importing. The completed job offers
+Use **+** beside Platforms to upload a DAT or ZIP. Review the platform,
+catalog version and counts for games, editions, releases and fingerprints. The completed job offers
 **Open platform** and **Fetch metadata** as the next steps.
 
 ![DAT import plan with game, release and fingerprint counts](docs/images/0.4.0-import.jpg)

@@ -10,6 +10,7 @@ import (
 
 	"rommeta/internal/catalogcache"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/enrichment"
 	"rommeta/internal/hasheous"
 	"rommeta/internal/platformnames"
@@ -90,6 +91,13 @@ var errFetchEvidenceFound = errors.New("fetch lookup evidence found")
 // Stop at the first usable card rather than scanning a large ROM catalog twice.
 func automaticFetchEvidenceReason(out io.Writer, job fetchJob, options fetchOptions) (string, error) {
 	if !job.Automatic || job.Source != "hasheous" {
+		return "", nil
+	}
+	if schema, err := catalogschema.DetectPlatformVersion(filepath.Join(options.DataRoot, "platforms", options.Platform)); err != nil {
+		return "", err
+	} else if schema == 2 {
+		// Applicability is evaluated on individual projected editions. A
+		// game-wide cache cannot prove whether their lookups are complete.
 		return "", nil
 	}
 	var update taskprogress.Func

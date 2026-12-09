@@ -9,7 +9,7 @@ function browser(fetch){
  const context=vm.createContext({fetch,AbortController,URLSearchParams,TextDecoder,console,MutationObserver:class{observe(){}},window:{confirm:()=>true},$:element,
  document:{querySelectorAll:()=>[],createTextNode:s=>s},escapeHTML:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;'),escapeAttr:s=>String(s),formatNumber:n=>String(n??0),
  state:{platform:'Console',games:[],game:{},selectedFolder:'One',view:'browse'},renderDetails(){},sourceLabel:s=>s,fact:(l,v)=>l+":"+v,renderGames(){},renderPlatforms(){},selectGame:async()=>{},selectPlatform(){},fetchJSON:async()=>({}),bestCover:()=>null,renderReleases:()=>'',renderSourceSection:()=>'',renderMediaSection:()=>''});
- vm.runInContext(readFileSync(require("node:path").join(__dirname,"static/catalog-register.js"),"utf8"),context);
+ for(const name of ["catalog-disc-set.js","catalog-register.js"])vm.runInContext(readFileSync(require("node:path").join(__dirname,"static",name),"utf8"),context);
  vm.runInContext(script,context);return{run:code=>vm.runInContext(code,context),element};
 }
 const json=value=>({ok:true,json:async()=>value});
@@ -613,4 +613,69 @@ test('previewing a review group does not advance progress before a decision',()=
  assert.equal(b.run('catalogNextGroup().id'),1);
  b.run('catalogUI.decisions=new Map([[1,{action:"merge"}]])');
  assert.match(b.run('catalogReviewProgress()'),/0 to review/);assert.equal(b.run('catalogNextGroup()'),undefined);
+});
+
+test('native register keeps same-name releases separate and submits typed owners',()=>{
+ const b=browser(async()=>json({}));
+ b.run('catalogRegisterInstall({schema_version:2,revision:"fp",default_edition:"plus",default_releases:{base:"usa",plus:"usa"},releases:[{edition:"base",name:"usa",fields:{}},{edition:"plus",name:"usa",fields:{}}],variants:[{name:"fan"}],discs:["two"],fingerprints:[{index:5,fields:{edition:"plus",release:"usa",file:{name:"enhanced.bin"}}}]},true)');
+ const html=b.run('catalogRenderRegister()');
+ assert.ok(html.indexOf("enhanced.bin")>html.indexOf('data-register-record="release-1"'));
+ assert.match(html,/unverified hint/);
+ b.run('catalogRegisterChange("release",1,"title","Enhanced");catalogRegisterChange("fingerprint",0,"target",JSON.stringify({disc:"two"}));catalogRegisterAdd("fingerprint",JSON.stringify({variant:"fan"}));catalogRegisterChange("fingerprint",1,"file.name","fan.bin")');
+ const patch=JSON.parse(b.run('JSON.stringify(catalogRegisterPatch())'));
+ assert.equal(patch.releases[0].edition,"plus");
+ assert.deepEqual(patch.fingerprints[0],{index:5,fields:{edition:null,release:null,disc:"two"}});
+ assert.deepEqual(patch.fingerprints[1].fields,{variant:"fan",file:{name:"fan.bin"}});
+});
+
+test('native metadata and manual targets select the exact edition and release',()=>{
+ const b=browser(async()=>json({}));
+ b.run('catalogInline.card={schema_version:2,registry:{sources:[{id:"user",name:"Personal"}]},records:[{target:{kind:"metadata",match:-1,edition:"plus",release:"usa"},fields:{developer:"D"},label:"plus / usa"}]};catalogInline.target=catalogInline.card.records[0].target');
+ assert.equal(b.run('catalogTargetValues().developer'),"D");
+ assert.equal(b.run('catalogEditorTargets().filter(r=>r.target.kind==="manual"&&r.target.edition==="plus"&&r.target.release==="usa").length'),1);
+ assert.equal(b.run('catalogEditorSources().some(s=>s.id===undefined)'),false);
+});
+
+test("native structure drafts move qualified owners and keep other editions separate",()=>{
+ const b=browser(async()=>json({}));
+ b.run('catalogRegisterInstall({schema_version:2,revision:"fp",default_edition:"base",default_releases:{base:"usa",other:"usa"},releases:[{edition:"base",name:"usa",fields:{}},{edition:"base",name:"eu",fields:{}},{edition:"other",name:"usa",fields:{}}],fingerprints:[{index:0,fields:{edition:"base",release:"usa",file:{name:"orbit"}}},{index:1,fields:{edition:"other",release:"usa",file:{name:"other"}}}]},true)');
+ assert.equal(b.run('registerMoveRelease(0,"other","usa")'),false);
+ assert.equal(b.run('registerToggleGroup("edition",0)'),false);
+ assert.equal(b.run('catalogRegisterDirty()'),false);
+ b.run('registerNewGroup("edition","plus");catalogRegister.editions[2].title="Plus";catalogRegisterChange("release",0,"edition","plus");catalogRegisterChange("release",0,"name","renamed");catalogRegister.defaultEdition="plus";catalogRegister.defaultReleases.plus="renamed"');
+ const patch=JSON.parse(b.run("JSON.stringify(catalogRegisterPatch())"));
+ assert.deepEqual(patch.editions,[{name:"plus",original:"",title:"Plus"}]);
+ assert.deepEqual(patch.default_releases,{base:"",plus:"renamed"});
+ assert.equal(patch.default_edition,"plus");
+ assert.deepEqual(patch.releases,[{original:"usa",original_edition:"base",edition:"plus",name:"renamed",fields:{}}]);
+ assert.deepEqual(patch.fingerprints,[{index:0,fields:{edition:"plus",release:"renamed"}}]);
+ assert.match(b.run("catalogRenderRegister()"),/Edition · plus/);
+ b.run('catalogRegisterChange("fingerprint",0,"target",JSON.stringify({edition:"other",release:"usa"}))');
+ assert.deepEqual(JSON.parse(b.run("JSON.stringify(catalogRegisterPatch().fingerprints[0].fields)")),{edition:"other",release:"usa"});
+ b.run('catalogRegisterInstall(catalogRegister.base,true)');
+ assert.equal(b.run('catalogRegisterDirty()'),false);
+});
+
+test("disc set controls preserve boot, slot identity, and typed owners through reordering",()=>{
+ const b=browser(async()=>json({}));
+ b.run('catalogRegisterInstall({schema_version:2,revision:"fp",default_releases:{base:"usa"},discs:["A","B"],releases:[{edition:"base",name:"usa",fields:{disc_set:{boot:1,discs:[{number:1,disc:"A",custom:"keep"},{number:2,disc:"B"}]}}}]},true)');
+ b.run('registerNewGroup("disc","B, rev 2");registerDiscAction(0,"down",0);registerDiscChange(0,-1,"start","0");registerDiscChange(0,0,"optional",true);registerDiscAction(0,"add-alternative",0);registerDiscChange(0,0,"alternative","B, rev 2",0);registerDiscChange(0,0,"label","Bonus")');
+ const patch=JSON.parse(b.run("JSON.stringify(catalogRegisterPatch())"));
+ assert.deepEqual(patch.discs,[{name:"B, rev 2",original:""}]);
+ assert.deepEqual(patch.releases[0].slot_origins,[1,0]);
+ assert.deepEqual(patch.releases[0].fields.disc_set,{boot:1,discs:[{number:0,disc:"B",optional:true,alternatives:["B, rev 2"],label:"Bonus"},{number:1,disc:"A",custom:"keep"}]});
+ const html=b.run('catalogRenderRegister()');
+ assert.match(html,/Boot disc/);assert.match(html,/Physical discs/);assert.match(html,/B, rev 2/);
+ b.run('registerDiscAction(0,"remove-set")');
+ assert.equal(b.run('catalogRegisterPatch().releases[0].fields.disc_set'),null);
+});
+test("moving a file to a physical disc enables one-slot sets without deleting fingerprints",()=>{
+ const b=browser(async()=>json({}));
+ b.run('catalogRegisterInstall({schema_version:2,revision:"fp",default_releases:{base:"usa"},releases:[{edition:"base",name:"usa",fields:{}}],fingerprints:[{index:0,fields:{edition:"base",release:"usa",file:{name:"A.chd"}}}]},true);registerDiscAction(0,"create")');
+ assert.equal(b.run('catalogRegisterDirty()'),false);
+ b.run('registerNewGroup("disc","main");catalogRegisterChange("fingerprint",0,"target",JSON.stringify({disc:"main"}));registerDiscAction(0,"create");registerDiscChange(0,0,"disc","main")');
+ const patch=JSON.parse(b.run('JSON.stringify(catalogRegisterPatch())'));
+ assert.deepEqual(patch.releases[0].fields.disc_set,{discs:[{number:1,disc:"main"}]});
+ assert.deepEqual(patch.fingerprints,[{index:0,fields:{edition:null,release:null,disc:"main"}}]);
+ assert.match(b.run('catalogRenderRegister()'),/A.chd/);
 });

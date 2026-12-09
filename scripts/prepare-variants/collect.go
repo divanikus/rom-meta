@@ -196,7 +196,7 @@ func collectLinks(o options, c collectOptions) (m *manifest, r *collectionReport
 			title = readableName(in.File.Name)
 		}
 		kind := s.Kind
-		v := variant{Key: kind + "-" + in.File.SHA1, Kind: kind, Title: title, BasedOn: t.Release, Languages: langs, Group: s.Group, Version: s.Version}
+		v := variant{Key: kind + "-" + in.File.SHA1, Kind: kind, Title: title, BasedOn: t.Release, Edition: t.Edition, Languages: langs, Group: s.Group, Version: s.Version}
 		expected := map[string]string{}
 		for _, f := range t.Bundle.Files {
 			expected[filepath.Base(f.Path)] = f.SourceSHA256
@@ -210,7 +210,7 @@ func collectLinks(o options, c collectOptions) (m *manifest, r *collectionReport
 		}
 		if old, ok := accepted[identity]; ok {
 			existing := &m.Entries[old]
-			if existing.Game != e.Game || existing.Variant.BasedOn != e.Variant.BasedOn {
+			if existing.Game != e.Game || existing.Variant.Edition != e.Variant.Edition || existing.Variant.BasedOn != e.Variant.BasedOn {
 				return nil, r, fmt.Errorf("same output selected different parents")
 			}
 			existing.Inputs = append(existing.Inputs, in.Input)
@@ -221,10 +221,16 @@ func collectLinks(o options, c collectOptions) (m *manifest, r *collectionReport
 		row["status"] = "prepared"
 		row["game"] = t.Bundle.Game
 		row["based_on"] = t.Release
+		if t.Edition != "" {
+			row["edition"] = t.Edition
+		}
 		row["relationship"] = relationship
 		row["normalization"] = methods
 		r.Prepared++
 		r.Entries = append(r.Entries, row)
+	}
+	if err := nativeKeys(o, m); err != nil {
+		return nil, r, err
 	}
 	// Check the captured source/documents and input stats again before publishing a map.
 	if err = checkSnapshots(m, o); err != nil {

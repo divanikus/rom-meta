@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"rommeta/internal/catalogaccess"
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/exporter"
 	"rommeta/internal/httpdocs"
@@ -53,9 +54,10 @@ type Input struct {
 	Payload exporter.PayloadProof        `json:"payload"`
 }
 type SkippedInput struct {
-	ROM    string `json:"rom"`
-	Status string `json:"status"`
-	Reason string `json:"reason"`
+	Suggestions []exporter.NameSuggestion `json:"suggestions,omitempty"`
+	ROM         string                    `json:"rom"`
+	Status      string                    `json:"status"`
+	Reason      string                    `json:"reason"`
 }
 type Coverage struct {
 	Considered int            `json:"considered"`
@@ -87,8 +89,10 @@ type boundFile struct {
 	digest         Digest
 	info           os.FileInfo
 	strong         bool
+	absent         bool
 }
 type Server struct {
+	root      string
 	token     string
 	selection Selection
 	checks    []boundFile
@@ -152,6 +156,12 @@ func bind(root, relative string) (boundFile, error) {
 }
 func (f boundFile) verify() (string, error) {
 	name, err := contained(f.root, f.relative)
+	if f.absent {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("previously absent document changed")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -243,6 +253,11 @@ func New(options Options) (*Server, error) {
 	if options.Export.Out == "" {
 		options.Export.Out = filepath.Join(os.TempDir(), "rommeta-api-no-output")
 	}
+	release, err := catalogaccess.Read(options.Export.DataRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	source, err := exporter.Build(options.Export)
 	if err != nil {
 		return nil, err
@@ -251,7 +266,7 @@ func New(options Options) (*Server, error) {
 }
 
 func selectionFromPlan(options Options, source *exporter.Plan, observations map[string]exporter.ObservedInput, assetCache map[string]boundFile, documentDigests map[string]string) (*Server, error) {
-	server := &Server{token: options.Token, assets: map[string]boundFile{}, selection: Selection{SchemaVersion: Version, Platform: source.Platform, System: source.System, Policy: source.Profile.Selection, Inputs: []Input{}, Cards: map[string]Card{}}}
+	server := &Server{root: source.DataRoot, token: options.Token, assets: map[string]boundFile{}, selection: Selection{SchemaVersion: Version, Platform: source.Platform, System: source.System, Policy: source.Profile.Selection, Inputs: []Input{}, Cards: map[string]Card{}}}
 	server.selection.Coverage = Coverage{Considered: len(source.Records), Skipped: []SkippedInput{}}
 	server.selection.MediaMode, server.selection.GameBinding = options.Media, options.AllowGameBinding
 	records := []exporter.Record{}
@@ -264,7 +279,7 @@ func selectionFromPlan(options Options, source *exporter.Plan, observations map[
 			if !options.SkipUnmatched {
 				return nil, fmt.Errorf("API selection %s (%s): %s; narrow selection or explicitly use --skip-unmatched", record.ROM, record.Status, reason)
 			}
-			server.selection.Coverage.Skipped = append(server.selection.Coverage.Skipped, SkippedInput{record.ROM, record.Status, reason})
+			server.selection.Coverage.Skipped = append(server.selection.Coverage.Skipped, SkippedInput{ROM: record.ROM, Status: record.Status, Reason: reason, Suggestions: record.Suggestions})
 			continue
 		}
 		proof := record.Payload
@@ -317,6 +332,13 @@ func selectionFromPlan(options Options, source *exporter.Plan, observations map[
 			return nil, err
 		}
 		fps, fcheck, err := document(source.DataRoot, record.Game+"/fingerprints.yaml")
+		if os.IsNotExist(err) && record.Edition != "" && record.MatchedBy == "game-name" && record.Release == "" {
+			// Native set membership can be declared entirely in game.yaml.
+			// Preserve the absence of the optional companion in the bound snapshot.
+			fps = Document{Path: record.Game + "/fingerprints.yaml"}
+			fcheck = boundFile{root: source.DataRoot, relative: fps.Path, absent: true}
+			err = nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -386,6 +408,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
+	}
+	// Derived lookup responses are covered by the enclosing lookup lease.
+	if s.root != "" {
+		release, ok := readAccess(w, s.root)
+		if !ok {
+			return
+		}
+		defer release()
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")

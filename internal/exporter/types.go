@@ -117,7 +117,21 @@ type DiscVariant struct {
 	Info            *VariantInfo `json:"variant_info"`
 }
 
+// AddonIdentity names an inventory candidate independently of the game's
+// launch identity. The optional disc key describes physical media.
+type AddonIdentity struct {
+	Card    string `json:"card"`
+	Edition string `json:"edition,omitempty"`
+	Release string `json:"release,omitempty"`
+	Variant string `json:"variant,omitempty"`
+	Disc    string `json:"disc,omitempty"`
+}
+
 type Record struct {
+	AddonFor        string              `json:"addon_for,omitempty"`
+	Addon           *AddonIdentity      `json:"addon,omitempty"`
+	DiscCoverage    *DiscCoverage       `json:"disc_coverage,omitempty"`
+	Edition         string              `json:"edition,omitempty"`
 	Suggestions     []NameSuggestion    `json:"suggestions,omitempty"`
 	InputGuard      *InputGuard         `json:"-"`
 	HashRequired    []string            `json:"hash_required,omitempty"`

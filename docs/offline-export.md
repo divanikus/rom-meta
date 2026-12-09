@@ -6,6 +6,37 @@ mode modifies ROMs/catalogs. ES-DE/emulator integration remains experimental.
 
 For native LaunchBox XML/media, use the [LaunchBox exporter](launchbox-export.md).
 
+For [schema 2 catalogs](catalog-v2.md#selection-rules), use matching
+server and client versions. Review filename candidates in the local browser.
+The selection carries the edition through rendering, playlist assembly and
+media selection. A manual association leaves the source files untouched.
+
+## Add-on inventory
+
+A [separate add-on card](catalog-v2.md#separately-distributed-add-ons)
+can identify a volume in the report without creating another game.
+Recognized add-ons and playlists mixing game and add-on media stay out
+of ES-DE and LaunchBox. The original files stay untouched. Keep the
+base game's playlist separate.
+
+## Optional disc coverage
+
+For [single-slot releases](catalog-v2.md#one-disc-shared-by-two-editions)
+and [native sets with optional media](catalog-v2.md#optional-disc-slots),
+`disc_coverage.present` follows the supplied members and
+`disc_coverage.missing` lists absent positions in catalog order. A missing
+position with `optional: true` leaves the main game eligible. Check the
+reported number and role to see which feature is missing. An unresolved
+assignment reports `unresolved: true` without guessing member identities.
+
+A single required image needs unique payload or CHD header evidence.
+Unbound extras and unresolved optional sets stay in the report without
+a filename-only launch in ES-DE or LaunchBox. The exporter keeps existing
+playlists intact. An explicitly listed path still has to exist. To use
+a set with several required images, supply a playlist containing every
+required position and only the extras you want. Separate loose files
+are evaluated individually.
+
 ## Quick start: existing ES-DE ROMs
 
 Use the [shared export/enrichment interface](frontend-export.md). Prepare the

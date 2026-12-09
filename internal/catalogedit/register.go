@@ -14,21 +14,41 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
 
 // RegisterPatch addresses records under the opened game and fingerprint revisions.
 type RegisterPatch struct {
-	Releases       []ReleaseEdit     `json:"releases,omitempty"`
-	Fingerprints   []FingerprintEdit `json:"fingerprints,omitempty"`
-	DefaultRelease *string           `json:"default_release,omitempty"`
+	Editions        []EditionEdit     `json:"editions,omitempty"`
+	Discs           []DiscEdit        `json:"discs,omitempty"`
+	DefaultEdition  *string           `json:"default_edition,omitempty"`
+	DefaultReleases map[string]string `json:"default_releases,omitempty"`
+	Releases        []ReleaseEdit     `json:"releases,omitempty"`
+	Fingerprints    []FingerprintEdit `json:"fingerprints,omitempty"`
+	DefaultRelease  *string           `json:"default_release,omitempty"`
+}
+type EditionEdit struct {
+	Original string  `json:"original,omitempty"`
+	Name     string  `json:"name"`
+	Title    *string `json:"title,omitempty"`
+	Delete   bool    `json:"delete,omitempty"`
+}
+type DiscEdit struct {
+	Original string  `json:"original,omitempty"`
+	Name     string  `json:"name"`
+	Title    *string `json:"title,omitempty"`
+	Delete   bool    `json:"delete,omitempty"`
 }
 type ReleaseEdit struct {
-	Original    string `json:"original,omitempty"`
-	Replacement string `json:"replacement,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Fields      Patch  `json:"fields,omitempty"`
-	Delete      bool   `json:"delete,omitempty"`
+	SlotOrigins     []int  `json:"slot_origins,omitempty"`
+	OriginalEdition string `json:"original_edition,omitempty"`
+	Edition         string `json:"edition,omitempty"`
+	Original        string `json:"original,omitempty"`
+	Replacement     string `json:"replacement,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Fields          Patch  `json:"fields,omitempty"`
+	Delete          bool   `json:"delete,omitempty"`
 }
 type FingerprintEdit struct {
 	Index  int   `json:"index"`
@@ -36,20 +56,28 @@ type FingerprintEdit struct {
 	Delete bool  `json:"delete,omitempty"`
 }
 type ReleaseRecord struct {
-	Name   string `json:"name"`
-	Fields Patch  `json:"fields"`
+	Edition string `json:"edition,omitempty"`
+	Name    string `json:"name"`
+	Fields  Patch  `json:"fields"`
 }
 type FingerprintRecord struct {
 	Index  int   `json:"index"`
 	Fields Patch `json:"fields"`
 }
 type Register struct {
-	Revision       string                `json:"revision"`
-	YAML           string                `json:"yaml"`
-	Releases       []ReleaseRecord       `json:"releases"`
-	Fingerprints   []FingerprintRecord   `json:"fingerprints"`
-	DefaultRelease string                `json:"default_release"`
-	Variants       []catalogyaml.Variant `json:"variants"`
+	EditionTitles     map[string]string     `json:"edition_titles,omitempty"`
+	DiscTitles        map[string]string     `json:"disc_titles,omitempty"`
+	SchemaVersion     int                   `json:"schema_version,omitempty"`
+	DefaultEdition    string                `json:"default_edition,omitempty"`
+	DefaultReleases   map[string]string     `json:"default_releases,omitempty"`
+	CompositeVariants []string              `json:"composite_variants,omitempty"`
+	Discs             []string              `json:"discs,omitempty"`
+	Revision          string                `json:"revision"`
+	YAML              string                `json:"yaml"`
+	Releases          []ReleaseRecord       `json:"releases"`
+	Fingerprints      []FingerprintRecord   `json:"fingerprints"`
+	DefaultRelease    string                `json:"default_release"`
+	Variants          []catalogyaml.Variant `json:"variants"`
 }
 
 func readFingerprintFile(path string) ([]byte, error) {
@@ -95,6 +123,13 @@ func InspectRegister(game, fingerprints []byte) (Register, error) {
 	if err != nil {
 		return result, err
 	}
+	schema, err := catalogschema.ExplicitNodeVersion(doc.Root())
+	if err != nil {
+		return result, err
+	}
+	if schema == 2 {
+		return inspectNativeRegister(result, doc.Root(), game, fingerprints)
+	}
 	result.DefaultRelease = catalogyaml.Scalar(catalogyaml.Value(doc.Root(), "default_release"))
 	result.Variants, err = catalogyaml.Variants(doc.Root())
 	if err != nil {
@@ -102,7 +137,7 @@ func InspectRegister(game, fingerprints []byte) (Register, error) {
 	}
 	err = catalogyaml.Mapping(catalogyaml.Value(doc.Root(), "releases"), func(name string, n *yaml.Node) error {
 		fields, e := recordFields(n, "")
-		result.Releases = append(result.Releases, ReleaseRecord{name, fields})
+		result.Releases = append(result.Releases, ReleaseRecord{Name: name, Fields: fields})
 		return e
 	})
 	if err != nil {
@@ -218,7 +253,7 @@ func remapSource(node *yaml.Node, names map[string]string) {
 	}
 }
 func ApplyRegister(game, fingerprints []byte, patch RegisterPatch) ([]byte, []byte, error) {
-	if len(patch.Releases) > 2048 || len(patch.Fingerprints) > 20000 {
+	if len(patch.Editions) > 2048 || len(patch.Discs) > 2048 || len(patch.Releases) > 2048 || len(patch.Fingerprints) > 20000 {
 		return nil, nil, fmt.Errorf("too many edited records")
 	}
 	originalGame, originalFingerprints := game, fingerprints
@@ -229,6 +264,24 @@ func ApplyRegister(game, fingerprints []byte, patch RegisterPatch) ([]byte, []by
 	fp, items, err := fingerprintDocument(fingerprints)
 	if err != nil {
 		return nil, nil, err
+	}
+	schema, err := catalogschema.ExplicitNodeVersion(doc.Root())
+	if err != nil {
+		return nil, nil, err
+	}
+	if schema == 2 {
+		return applyNativeRegister(game, fingerprints, doc, fp, items, patch)
+	}
+	if len(patch.Editions) > 0 || len(patch.Discs) > 0 {
+		return nil, nil, fmt.Errorf("edition and disc changes require schema_version 2")
+	}
+	if patch.DefaultEdition != nil || len(patch.DefaultReleases) != 0 {
+		return nil, nil, fmt.Errorf("edition defaults require schema_version 2")
+	}
+	for _, edit := range patch.Releases {
+		if edit.Edition != "" || edit.OriginalEdition != "" || len(edit.SlotOrigins) != 0 {
+			return nil, nil, fmt.Errorf("edition requires schema_version 2")
+		}
 	}
 	releases, err := catalogyaml.EnsureMapping(doc.Root(), "releases")
 	if err != nil {
@@ -339,38 +392,13 @@ func ApplyRegister(game, fingerprints []byte, patch RegisterPatch) ([]byte, []by
 			catalogyaml.Set(doc.Root(), "default_release", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: *patch.DefaultRelease})
 		}
 	}
-	originalCount := len(items.Content)
-	edited := map[int]bool{}
-	deleted := map[int]bool{}
-	changed := map[*yaml.Node]bool{}
-	for _, edit := range patch.Fingerprints {
-		var node *yaml.Node
-		if edit.Index == -1 && !edit.Delete {
-			node = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-			items.Content = append(items.Content, node)
-		} else {
-			if edit.Index < 0 || edit.Index >= originalCount || edited[edit.Index] {
-				return nil, nil, fmt.Errorf("fingerprint index is missing or edited twice")
-			}
-			edited[edit.Index] = true
-			node = items.Content[edit.Index]
-		}
-		if edit.Delete {
-			deleted[edit.Index] = true
-			continue
-		}
-		if err = patchRegisterNode(node, edit.Fields); err != nil {
-			return nil, nil, fmt.Errorf("fingerprint %d: %w", edit.Index+1, err)
-		}
-		changed[node] = true
+	changed, err := patchFingerprintItems(items, patch.Fingerprints)
+	if err != nil {
+		return nil, nil, err
 	}
-	kept := items.Content[:0]
-	for i, item := range items.Content {
-		if !deleted[i] {
-			kept = append(kept, item)
-		}
+	if err := catalogschema.RequireV1Node(fp.Root()); err != nil {
+		return nil, nil, err
 	}
-	items.Content = kept
 	game, err = doc.Marshal()
 	if err != nil {
 		return nil, nil, err
@@ -441,4 +469,41 @@ func validateFingerprint(item *yaml.Node) error {
 		return fmt.Errorf("enter at least one file hash (CRC32, MD5, SHA1 or SHA256)")
 	}
 	return nil
+}
+
+func patchFingerprintItems(items *yaml.Node, edits []FingerprintEdit) (map[*yaml.Node]bool, error) {
+	var err error
+	originalCount := len(items.Content)
+	edited := map[int]bool{}
+	deleted := map[int]bool{}
+	changed := map[*yaml.Node]bool{}
+	for _, edit := range edits {
+		var node *yaml.Node
+		if edit.Index == -1 && !edit.Delete {
+			node = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			items.Content = append(items.Content, node)
+		} else {
+			if edit.Index < 0 || edit.Index >= originalCount || edited[edit.Index] {
+				return nil, fmt.Errorf("fingerprint index is missing or edited twice")
+			}
+			edited[edit.Index] = true
+			node = items.Content[edit.Index]
+		}
+		if edit.Delete {
+			deleted[edit.Index] = true
+			continue
+		}
+		if err = patchRegisterNode(node, edit.Fields); err != nil {
+			return nil, fmt.Errorf("fingerprint %d: %w", edit.Index+1, err)
+		}
+		changed[node] = true
+	}
+	kept := items.Content[:0]
+	for i, item := range items.Content {
+		if !deleted[i] {
+			kept = append(kept, item)
+		}
+	}
+	items.Content = kept
+	return changed, nil
 }

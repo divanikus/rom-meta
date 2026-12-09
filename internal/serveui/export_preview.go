@@ -38,6 +38,7 @@ type exportSettings struct {
 }
 
 type previewGameRequest struct {
+	Edition string `json:"edition,omitempty"`
 	Folder  string `json:"folder"`
 	Release string `json:"release,omitempty"`
 	Variant string `json:"variant,omitempty"`
@@ -239,7 +240,7 @@ func (s *server) exportPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, game := range request.Games {
-		if !safeCatalogName(game.Folder) || catalogrules.IsIgnoredGameFolder(game.Folder) {
+		if !s.safeGameName(request.Platform, game.Folder) || catalogrules.IsIgnoredGameFolder(game.Folder) {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid game folder"))
 			return
 		}
@@ -267,15 +268,15 @@ func (s *server) exportPreview(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			var preview exporter.CatalogPreview
 			release := input.Release
-			if target == "launchbox" && release == "" && input.Variant == "" && len(p.LaunchBox.Regions) > 0 {
+			if found.SchemaVersion != 2 && target == "launchbox" && release == "" && input.Variant == "" && len(p.LaunchBox.Regions) > 0 {
 				release, err = exporter.PreferredCatalogRelease(document.Root(), p)
 			}
 			if err == nil {
-				preview, err = exporter.PreviewCatalog(r.Context(), s.root, found.Path, document.Root(), p, release, input.Variant)
+				preview, err = exporter.PreviewCatalogEdition(r.Context(), s.root, found.Path, document.Root(), p, input.Edition, release, input.Variant)
 			}
 			if err == nil {
 				item.Preview = &preview
-				if request.IncludeRaw {
+				if request.IncludeRaw && preview.AddonFor == "" {
 					var raw exporter.CatalogPreviewXML
 					raw, err = exporter.RenderCatalogPreviewXML(preview, p, target, request.Platform, input.Folder)
 					if err == nil {

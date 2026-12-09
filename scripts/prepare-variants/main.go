@@ -12,7 +12,7 @@ import (
 )
 
 type options struct {
-	ReviewAll                                            bool
+	ReviewAll, History                                   bool
 	Catalog, ROMRoot, Sources, Links, Out, Report, Media string
 	Apply                                                bool
 	Progress                                             io.Writer
@@ -41,6 +41,7 @@ func main() {
 	flag.StringVar(&o.Out, "out", "", "Separate sparse staging catalog; never the source")
 	flag.StringVar(&o.Report, "report", "", "Optional new JSON report outside input trees")
 	flag.StringVar(&o.Media, "media", "artwork", "Copy artwork, all, or none")
+	flag.BoolVar(&o.History, "history", false, "Preview or record each new platform inside the sparse output catalog")
 	flag.BoolVar(&o.Apply, "apply", false, "Materialize staging after checking all entries")
 	flag.StringVar(&c.Out, "collect-links", "", "New prepared-link JSON; collect instead of staging")
 	flag.StringVar(&c.GA, "ga", "", "Gaming Alexandria Famicom DAT, relative to --sources")
@@ -50,6 +51,10 @@ func main() {
 	flag.StringVar(&c.Subdir, "subdir", "translations", "ROM subdirectory within each selected platform")
 	flag.Parse()
 	o.Progress = os.Stderr
+	if o.History && (discovery != "" || review != "" || c.Out != "") {
+		fmt.Fprintln(os.Stderr, "--history applies only to sparse catalog preparation")
+		os.Exit(1)
+	}
 	if o.ReviewAll && review == "" {
 		fmt.Fprintln(os.Stderr, "--review-all requires --review")
 		os.Exit(1)

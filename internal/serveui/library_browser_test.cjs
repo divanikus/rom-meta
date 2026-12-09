@@ -831,3 +831,53 @@ test('primary export action waits for suggestions, keeps conflicts blocked, and 
  b.run('d.excluded.add("docs")');assert.match(b.run('exportPrimaryAction(job)'),/Update export plan/);
  for(const state of ['planning','exporting','succeeded','incomplete','failed']){b.context.nextState=state;b.run('job.state=nextState');assert.equal(b.run('exportPrimaryAction(job)'),'')}
 });
+
+test('native review distinguishes equal release names on a single card and accepts a variant in bulk',async()=>{
+ const b=browser();
+ b.run(`libraryRenderOperations=()=>{};
+ const target={title:"Orbit",game:"platforms/x/Orbit",game_revision:"digest",editions:{base:["USA"],"<plus>":["USA"]},variants:["Fan"]};
+ const hint={game:target.game,title:target.title};
+ const job={id:"j",revision:1,state:"ready",export:{totals:{issues:[
+  {id:"a",rom:"one",can_bind:true,suggestions:[{...hint,edition:"base",release:"USA"},{...hint,edition:"<plus>",release:"USA"}]},
+  {id:"b",rom:"two",can_bind:true,suggestions:[{...hint,variant:"Fan"}]},
+  {id:"c",rom:"three",can_bind:true,suggestions:[{...hint,edition:"base",release:"stale"}]}
+ ]}}};libraryUI.jobs=[job];fetchJSON=async()=>({target})`);
+ const html=b.run('exportIssues(job)');
+ assert.match(html,/Edition &lt;plus> \/ Release USA/);assert.match(html,/data-export-suggestion-index="1"/);
+ await b.run('exportAcceptSuggestion(job,"a",target.game)');
+ assert.equal(b.run('exportIssueDraft(job).bindings.size'),0);
+ await b.run('exportAcceptSuggestion(job,"a",target.game,1)');
+ await b.run('exportAcceptSingleSuggestions(job)');
+ assert.equal(b.run('exportIssueDraft(job).bindings.get("a").edition'),'<plus>');
+ assert.equal(b.run('exportIssueDraft(job).bindings.get("a").release'),'USA');
+ assert.equal(b.run('exportIssueDraft(job).bindings.get("b").variant'),'Fan');
+ assert.equal(b.run('exportIssueDraft(job).bindings.has("c")'),false);
+ assert.equal(b.run('exportIssueDraft(job).suggestionErrors.has("c")'),true);
+ b.run('job.export.bindings=[...exportIssueDraft(job).bindings.values()];job.revision++');
+ assert.equal(b.run('exportReviewDirty(job)'),false);
+ assert.equal(b.run('exportIssueDraft(job).bindings.get("a").edition="base";exportReviewDirty(job)'),true);
+});
+
+test('native manual picker switches from a qualified release to a variant without a stale scope',()=>{
+ const b=browser();
+ b.run(`libraryRenderOperations=()=>{};
+ const job={id:"j",revision:1,state:"ready",export:{totals:{issues:[]}}};libraryUI.jobs=[job];
+ nativeExportUI.match={job,id:"i",rom:"input",query:"",target:{game:"g",title:"Orbit",game_revision:"rev",editions:{base:["USA"],plus:["USA"]},variants:["Fan"]}};
+ exportRenderMatch()`);
+ const html=b.element('export-match-dialog').innerHTML;
+ assert.match(html,/Edition plus \/ Release USA/);assert.match(html,/Variant Fan/);
+ const change=b.element('export-match-release').listeners.change;
+ change({target:{value:'4'}});
+ assert.equal(b.run('nativeExportUI.match.edition'),'plus');assert.equal(b.run('nativeExportUI.match.release'),'USA');
+ change({target:{value:'5'}});b.run('exportUseMatch()');
+ const selected=b.run('exportIssueDraft(job).bindings.get("i")');
+ assert.equal(selected.variant,'Fan');assert.equal(selected.edition,undefined);assert.equal(selected.release,'');
+});
+
+test('DAT previews show the resolved schema and native inventory',()=>{
+ const b=browser();
+ const html=b.run('operationSummary({summary:{schema:2,editions:3,discs:7,variants:1}})');
+ assert.match(html,/v2.*3 editions.*7 discs.*1 variant/);
+ const legacy=b.run('operationSummary({summary:{schema:1}})');
+ assert.match(legacy,/v1/);assert.doesNotMatch(legacy,/editions/);
+});

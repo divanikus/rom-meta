@@ -60,6 +60,12 @@ inventing another executable name.
   resources without a useful plan. Do not interrupt active imports/downloads
   merely to commit documentation or ask an avoidable question.
 
+## Temporary database copies and snapshots
+
+- Track the exact paths of task-created temporary database/catalog copies. After the task succeeds and its outcome is verified, remove its temporary copies, test clones and staging/recovery copies before the final handoff, including hidden directories and paths outside the data root.
+- Preserve original data, source inputs, small reports/receipts and active or unrelated work. Failed or incomplete tasks retain only what is needed to resume or recover; report its location and purpose.
+- Create manual filesystem/ZFS snapshots only on the user's explicit request for that operation. General authorization for a change or a recoverable checkpoint does not authorize a manual snapshot. Follow any additional owner-specific cleanup and daily-snapshot policy in local conventions.
+
 ## Public data and documentation
 
 - Never commit secrets, populated environment files, ROMs/BIOS, downloaded media,
@@ -76,6 +82,17 @@ inventing another executable name.
   private working tree into a public repository.
 
 ## Git and handoff
+
+In the designated canonical checkout with owner authorization for both
+repositories, synchronize the canonical branch and GitHub main after every
+completed change, including between releases. Follow the local conventions
+where present. Prepare the tracked public selection with
+`scripts/prepare-public-repository.py` in a fresh directory. Review the files,
+test fixtures, diff and commit identity for private data and test the standalone
+selection. Publish only reviewed files from the separate public checkout.
+Never push or merge private history. Verify both remote heads and public file
+parity. Report any blocker or divergence. Skip empty commits. Source sync
+does not authorize tags, releases or release assets.
 
 Follow the user's commit/push instructions and any applicable local workflow.
 Stage only reviewed task files. Do not force-push, rewrite shared history, create

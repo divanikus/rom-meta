@@ -5,6 +5,15 @@ read-only preflight; `--apply` activates the complete staged platform and retain
 its original directory under `backups/` only with `--keep-backup`.
 See [backup management](catalog-backups.md). Stop catalog writers before applying.
 No remote metadata/media requests or ROM writes are performed.
+Split shares the [platform publication checks](reviewed-fold-plans.md#platform-publication-checks)
+with ordinary fold. A published split includes `operation_id` and
+`transaction_id` in the detailed result, even when history is off.
+
+Add `--history` on dry run to estimate storage. Repeat with `--apply` to record the split in
+[local history](catalog-backups.md#local-history). Recording is off by default
+and may be combined with `--keep-backup`. Review the file restrictions and
+space requirements before applying. Use the published transaction ID to
+[preview undo](catalog-backups.md#inspect-and-reverse-a-transaction).
 
 A version 1 JSON plan names one platform and explicit groups. Each group has the
 original folder, `game_sha256`, `fingerprints_sha256`, a review reason, two or more

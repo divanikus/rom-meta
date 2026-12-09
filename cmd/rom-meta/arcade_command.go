@@ -30,7 +30,7 @@ func importDATArcade(path string, options dat.ArcadeOptions) error {
 	}
 	if result.Version != "" {
 		fmt.Printf("Library: %s\n", options.DataRoot)
-		fmt.Printf("MAME %s arcade import; snapshot %s; fold: %t\n", result.Version, result.Snapshot, result.Fold)
+		fmt.Printf("MAME %s arcade import; schema %d; snapshot %s; fold: %t\n", result.Version, result.Schema, result.Snapshot, result.Fold)
 		fmt.Printf("Scope: %s eligible, %s excluded, %s support, %s require review\n",
 			formatCount(result.Counts["eligible"]), formatCount(result.Counts["excluded"]), formatCount(result.Counts["support"]), formatCount(result.Counts["review"]))
 		fmt.Printf("Selected: %s releases -> %s game cards; %s folds (%s fewer cards)\n",

@@ -11,6 +11,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogmodel"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/medianames"
 )
@@ -94,7 +96,7 @@ func countPlatformGames(platformPath string) int {
 	}
 	count := 0
 	for _, game := range games {
-		if game.IsDir() && !strings.HasPrefix(game.Name(), "_") && !isHidden(game.Name()) {
+		if catalogfs.IsCardDir(platformPath, game) {
 			count++
 		}
 	}
@@ -106,8 +108,11 @@ func validatePlatform(root, platformPath string, policies sourcePolicies, issues
 	if !isSafePathName(name) {
 		addIssue(root, issues, platformPath, "platform folder has characters unsafe for common filesystems")
 	}
-	requireFile(root, issues, filepath.Join(platformPath, "_catalog.yaml"))
-	requireFile(root, issues, filepath.Join(platformPath, "_platform.yaml"))
+	version, err := catalogschema.DetectPlatformVersion(platformPath)
+	if err != nil {
+		addIssue(root, issues, filepath.Join(platformPath, "_platform.yaml"), err.Error())
+	}
+	native := version == 2
 
 	games, err := catalogfs.ReadDir(platformPath)
 	if err != nil {
@@ -115,7 +120,7 @@ func validatePlatform(root, platformPath string, policies sourcePolicies, issues
 		return
 	}
 	for _, game := range games {
-		if !game.IsDir() || strings.HasPrefix(game.Name(), "_") || isHidden(game.Name()) {
+		if !catalogfs.IsCardDir(platformPath, game) {
 			continue
 		}
 		(*processedGames)++
@@ -127,7 +132,24 @@ func validatePlatform(root, platformPath string, policies sourcePolicies, issues
 			Game:     game.Name(),
 			Issues:   len(*issues),
 		})
-		validateGame(root, filepath.Join(platformPath, game.Name()), policies, issues)
+		if validateGame(root, filepath.Join(platformPath, game.Name()), policies, issues) {
+			native = true
+		}
+	}
+	if !native {
+		requireFile(root, issues, filepath.Join(platformPath, "_catalog.yaml"))
+		requireFile(root, issues, filepath.Join(platformPath, "_platform.yaml"))
+		return
+	}
+	// Check the graph as a unit. Loose and packed cards follow the same path,
+	// and a portable v2 platform may omit the two generated headers.
+	cards, err := catalogmodel.ReadNativePlatform(platformPath)
+	if err != nil {
+		addIssue(root, issues, platformPath, err.Error())
+		return
+	}
+	for _, card := range cards {
+		validateMedia(root, filepath.Join(platformPath, card.Folder, "media"), card.Game.MediaDirectories(), policies, issues)
 	}
 }
 
@@ -137,7 +159,7 @@ func reportProgress(progress ProgressFunc, snapshot ValidateProgress) {
 	}
 }
 
-func validateGame(root, gamePath string, policies sourcePolicies, issues *[]Issue) {
+func validateGame(root, gamePath string, policies sourcePolicies, issues *[]Issue) bool {
 	name := filepath.Base(gamePath)
 	if !isSafePathName(name) {
 		addIssue(root, issues, gamePath, "game folder has characters unsafe for common filesystems")
@@ -148,7 +170,10 @@ func validateGame(root, gamePath string, policies sourcePolicies, issues *[]Issu
 	game, err := parseGame(gameYAML)
 	if err != nil {
 		addIssue(root, issues, gameYAML, err.Error())
-		return
+		return false
+	}
+	if game.Native {
+		return true
 	}
 	if game.Title == "" {
 		addIssue(root, issues, gameYAML, "missing top-level title")
@@ -182,6 +207,7 @@ func validateGame(root, gamePath string, policies sourcePolicies, issues *[]Issu
 	}
 	validateMedia(root, filepath.Join(gamePath, "media"), mediaOwners, policies, issues)
 	validateFingerprints(root, filepath.Join(gamePath, "fingerprints.yaml"), game.Root, issues)
+	return false
 }
 
 func validateMedia(root, mediaPath string, releases map[string]bool, policies sourcePolicies, issues *[]Issue) {
@@ -298,6 +324,7 @@ func validateMediaFiles(root, dir string, sourceNames map[string]bool, issues *[
 }
 
 type gameYAML struct {
+	Native            bool
 	Title             string
 	DefaultRelease    string
 	Releases          map[string]bool
@@ -321,6 +348,16 @@ func parseGame(path string) (gameYAML, error) {
 		return gameYAML{}, err
 	}
 	root := document.Root()
+	version, err := catalogschema.ExplicitNodeVersion(root)
+	if err != nil {
+		return gameYAML{}, err
+	}
+	if version == 2 {
+		return gameYAML{Native: true}, nil
+	}
+	if err := catalogschema.RequireV1Node(root); err != nil {
+		return gameYAML{}, err
+	}
 	variants, err := catalogyaml.Variants(root)
 	if err != nil {
 		return gameYAML{}, err
@@ -496,7 +533,7 @@ func mediaSourceName(name string) string {
 }
 
 var sourceSuffix = `[a-z0-9][a-z0-9_-]*`
-var sourceSpecificMediaName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(?:-[0-9]{2})?(?:\.` + sourceSuffix + `)*\.(` + sourceSuffix + `)\.(png|jpg|jpeg|webp|pdf|mp4)$`)
+var sourceSpecificMediaName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(?:-[0-9]{2})?(?:\.` + sourceSuffix + `)*\.(` + sourceSuffix + `)\.(png|jpg|jpeg|webp|gif|pdf|mp4)$`)
 var allowedImageMediaName = regexp.MustCompile(`^(box-front|box-back|box-spine|box-full|box-3d|logo|banner|title-screen|fanart|background|physical-media|disc|cart-front|cart-back|cart-top|cart-3d|poster|flyer-front|flyer-back|marquee)(?:\.(` + sourceSuffix + `))?\.(png|jpg|jpeg|webp)$`)
 var numberedMediaName = regexp.MustCompile(`^(screenshot|gameplay)-[0-9]{2}(?:\.(` + sourceSuffix + `))?\.(png|jpg|jpeg|webp)$`)
 var exactMediaName = regexp.MustCompile(`^(manual|video)(?:\.(` + sourceSuffix + `))?\.(pdf|mp4)$`)

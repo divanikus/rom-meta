@@ -3,6 +3,7 @@ package emumovies
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 
 	"rommeta/internal/catalogcache"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/fetchstate"
 	"rommeta/internal/platformnames"
 	"rommeta/internal/regions"
@@ -33,6 +35,8 @@ import (
 
 // VideoOptions controls EmuMovies video download planning and fetching.
 type VideoOptions struct {
+	ReportRow        func(map[string]string) error // Optional mapping from isolated paths to durable catalog owners.
+	CatalogRoot      string                        // Optional isolated catalog. Credentials, caches and reports stay under DataRoot.
 	DataRoot         string
 	Platform         string
 	PlatformRegistry *platformnames.Registry
@@ -199,7 +203,7 @@ func FetchVideo(options VideoOptions) (result VideoResult, returnErr error) {
 		defer transfers.Done()
 		progress = taskprogress.Func(transfers.Progress)
 	}
-	gameSet, err := readCatalogGameSet(dataRoot, options.Platform, progress)
+	gameSet, err := readCatalogGameSet(cmp.Or(options.CatalogRoot, dataRoot), options.Platform, progress)
 	if err != nil {
 		return VideoResult{}, err
 	}
@@ -243,8 +247,15 @@ func FetchVideo(options VideoOptions) (result VideoResult, returnErr error) {
 	if err != nil {
 		return result, err
 	}
+	recorder.root = cmp.Or(options.CatalogRoot, dataRoot)
 	for _, candidate := range candidates {
-		recorder.add(candidate.SourcePath, candidate.Target, fetchstate.Row{"platform": candidate.Platform, "game": candidate.Game, "release": candidate.Release, "url": candidate.URL, "quality": candidate.Quality})
+		row := fetchstate.Row{"platform": candidate.Platform, "game": candidate.Game, "release": candidate.Release, "url": candidate.URL, "quality": candidate.Quality}
+		recorder.add(candidate.SourcePath, candidate.Target, row)
+		if options.ReportRow != nil {
+			if err := options.ReportRow(row); err != nil {
+				return result, errors.Join(err, recorder.report.Close())
+			}
+		}
 	}
 	client = recorder
 	defer func() {
@@ -257,7 +268,7 @@ func FetchVideo(options VideoOptions) (result VideoResult, returnErr error) {
 			returnErr = fetchstate.Incomplete(result.FailedDownloadCount)
 		}
 	}()
-	planWriter, err := openVideoPlanWriter(options.PlanPath, options.PlanFormat, dataRoot)
+	planWriter, err := openVideoPlanWriter(options.PlanPath, options.PlanFormat)
 	if err != nil {
 		return result, err
 	}
@@ -307,7 +318,7 @@ func FetchVideo(options VideoOptions) (result VideoResult, returnErr error) {
 			transfers.Record("queued")
 		}
 		if planWriter != nil {
-			if err := planWriter.Write(candidate); err != nil {
+			if err := planWriter.Write(candidate, recorder.row(candidate.SourcePath, candidate.Target)); err != nil {
 				if downloader != nil {
 					downloader.CloseAndWait()
 				}
@@ -315,6 +326,9 @@ func FetchVideo(options VideoOptions) (result VideoResult, returnErr error) {
 			}
 		}
 		if downloader != nil {
+			if err := catalogschema.CheckCard(candidate.GamePath); err != nil {
+				return result, err
+			}
 			downloader.Enqueue(candidate)
 		}
 	}
@@ -989,18 +1003,17 @@ func renderMetadata(candidates []videoCandidate) string {
 }
 
 type videoPlanWriter struct {
-	path     string
-	tmpPath  string
-	format   string
-	dataRoot string
-	file     *os.File
-	writer   *bufio.Writer
-	encoder  *json.Encoder
-	count    int
-	closed   bool
+	path    string
+	tmpPath string
+	format  string
+	file    *os.File
+	writer  *bufio.Writer
+	encoder *json.Encoder
+	count   int
+	closed  bool
 }
 
-func openVideoPlanWriter(path, format, dataRoot string) (*videoPlanWriter, error) {
+func openVideoPlanWriter(path, format string) (*videoPlanWriter, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
@@ -1024,12 +1037,11 @@ func openVideoPlanWriter(path, format, dataRoot string) (*videoPlanWriter, error
 	}
 	writer := bufio.NewWriter(file)
 	plan := &videoPlanWriter{
-		path:     absPath,
-		tmpPath:  tmpPath,
-		format:   planFormat,
-		dataRoot: dataRoot,
-		file:     file,
-		writer:   writer,
+		path:    absPath,
+		tmpPath: tmpPath,
+		format:  planFormat,
+		file:    file,
+		writer:  writer,
 	}
 	if planFormat == "jsonl" {
 		plan.encoder = json.NewEncoder(writer)
@@ -1037,13 +1049,10 @@ func openVideoPlanWriter(path, format, dataRoot string) (*videoPlanWriter, error
 	return plan, nil
 }
 
-func (plan *videoPlanWriter) Write(item videoCandidate) error {
-	if plan == nil {
-		return nil
-	}
+func (plan *videoPlanWriter) Write(item videoCandidate, row fetchstate.Row) error {
 	switch plan.format {
 	case "aria2":
-		relativeTarget := relativePlanPath(plan.dataRoot, item.Target)
+		relativeTarget := row["target"]
 		if _, err := fmt.Fprintf(plan.writer, "%s\n", item.URL); err != nil {
 			return err
 		}
@@ -1054,19 +1063,23 @@ func (plan *videoPlanWriter) Write(item videoCandidate) error {
 			return err
 		}
 	case "jsonl":
-		if err := plan.encoder.Encode(map[string]any{
+		fields := map[string]any{
 			"source":      sourceName,
 			"platform":    item.Platform,
-			"game":        item.Game,
+			"game":        row["game"],
 			"release":     item.Release,
 			"media_type":  defaultMediaKey,
 			"region":      item.Region,
 			"url":         item.URL,
 			"source_path": item.SourcePath,
-			"target":      relativePlanPath(plan.dataRoot, item.Target),
+			"target":      row["target"],
 			"size":        item.Size,
 			"match_score": item.MatchScore,
-		}); err != nil {
+		}
+		if row["edition"] != "" {
+			fields["edition"] = row["edition"]
+		}
+		if err := plan.encoder.Encode(fields); err != nil {
 			return err
 		}
 	default:

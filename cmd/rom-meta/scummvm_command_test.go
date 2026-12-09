@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"rommeta/internal/catalogmodel"
 	"rommeta/internal/scummvm"
 )
 
@@ -24,9 +25,14 @@ func TestScummVMCommandCreatesCatalogAndReplays(t *testing.T) {
 	if err := runScummVM(append(args, "--apply")); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "platforms", scummvm.Platform))
+	platform := filepath.Join(root, "platforms", scummvm.Platform)
+	entries, err := os.ReadDir(platform)
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("command failed to create platform: %v %v", entries, err)
+	}
+	cards, err := catalogmodel.ReadNativePlatform(platform)
+	if err != nil || len(cards) != 1 {
+		t.Fatalf("expected a schema 2 card: %v %v", cards, err)
 	}
 	if err := runScummVM(append(args, "--apply")); err != nil {
 		t.Fatal(err)
@@ -35,15 +41,15 @@ func TestScummVMCommandCreatesCatalogAndReplays(t *testing.T) {
 
 func TestScummVMImportOptionErrors(t *testing.T) {
 	for _, args := range [][]string{
-		{"--unknown"}, {"--data-root"}, {"--engine", "--apply"}, {"--scummvm="},
+		{"--unknown"}, {"--schema", "0"}, {"--schema=3"}, {"--data-root"}, {"--engine", "--apply"}, {"--scummvm="},
 		{"--scummvm", "scummvm", "--list-file", "games.txt"},
 	} {
 		if _, _, err := parseScummVMImportOptions(args); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
 	}
-	options, help, err := parseScummVMImportOptions([]string{"--data-root=example", "--engine=scumm,sci", "--apply"})
-	if err != nil || help || options.DataRoot != "example" || len(options.Engines) != 1 || !options.Apply {
+	options, help, err := parseScummVMImportOptions([]string{"--data-root=example", "--engine=scumm,sci", "--schema", "1", "--apply"})
+	if err != nil || help || options.DataRoot != "example" || len(options.Engines) != 1 || options.Schema != 1 || !options.Apply {
 		t.Fatalf("incorrect options: %+v %v", options, err)
 	}
 	if err := runScummVM([]string{"unknown"}); err == nil {

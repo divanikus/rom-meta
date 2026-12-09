@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
 
@@ -298,6 +299,13 @@ func NameMedia(o MediaNamesOptions) (result MediaNamesResult, err error) {
 				return result, e
 			}
 			source := "gamelist." + o.Collection
+			version, e := catalogschema.ExplicitNodeVersion(doc.Root())
+			if e != nil {
+				return result, e
+			}
+			if version == 2 {
+				continue
+			}
 			if catalogyaml.Value(catalogyaml.Value(doc.Root(), "sources"), source) == nil {
 				continue
 			}

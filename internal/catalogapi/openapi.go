@@ -35,7 +35,7 @@ func OpenAPI(lookup, protected bool) any {
 			return httpdocs.Schema{"400": text("Invalid request, unknown field, trailing JSON or query parameters"), "401": text("Missing/invalid bearer token"), "405": text("Unsupported method"), "409": text("Source drift or lookup unavailable; finish catalog writes before retrying")}
 		}
 		paths := httpdocs.Schema{}
-		health := httpdocs.Schema{"type": "object", "properties": httpdocs.Schema{"schema_version": httpdocs.Schema{"type": "integer", "enum": []int{1}}, "mode": httpdocs.Schema{"type": "string", "enum": []string{"catalog"}}, "export_schema_version": httpdocs.Schema{"type": "integer", "enum": []int{1}}, "export_features": httpdocs.Schema{"type": "array", "items": httpdocs.Schema{"type": "string"}}, "platforms": schemas.Ref([]exporter.LookupPlatform{})}, "required": []string{"schema_version", "mode", "export_schema_version", "platforms"}}
+		health := httpdocs.Schema{"type": "object", "properties": httpdocs.Schema{"schema_version": httpdocs.Schema{"type": "integer", "enum": []int{1}}, "mode": httpdocs.Schema{"type": "string", "enum": []string{"catalog"}}, "export_schema_version": httpdocs.Schema{"type": "integer", "enum": []int{1}}, "export_features": httpdocs.Schema{"type": "array", "items": httpdocs.Schema{"type": "string"}}, "provider_ownership": httpdocs.Schema{"type": "integer", "enum": []int{1}}, "platforms": schemas.Ref([]exporter.LookupPlatform{})}, "required": []string{"schema_version", "mode", "export_schema_version", "platforms"}}
 		addGet := func(path, summary, description string, result httpdocs.Schema) {
 			responses := errors()
 			responses["200"] = httpdocs.Response("Success", result)
@@ -49,6 +49,14 @@ func OpenAPI(lookup, protected bool) any {
 		if lookup {
 			addGet("/v1/health", "Check API availability", "Last published capability view. Does not wait for a lookup or assert source freshness.", health)
 			addGet("/v1/platforms", "List platform capabilities", "Refreshes completed CLI changes. Unsupported readers include explicit reasons.", health)
+			ownershipResponses := errors()
+			ownershipResponses["200"] = httpdocs.Response("Provider claims and catalog revision", schemas.Ref(ProviderOwnership{}))
+			paths["/v1/provider-ownership"] = httpdocs.Schema{"post": httpdocs.Schema{
+				"summary":     "Read provider ownership for a catalog platform",
+				"description": "Includes all cards in the platform's lookup scope, independent of the current import batch. Cached by catalog revision.",
+				"requestBody": httpdocs.Schema{"required": true, "content": httpdocs.Schema{"application/json": httpdocs.Schema{"schema": schemas.Ref(ProviderOwnershipRequest{})}}},
+				"responses":   ownershipResponses,
+			}}
 			request := schemas.Ref(LookupRequest{})
 			schema := schemas.Types["LookupRequest"].(httpdocs.Schema)
 			props := schema["properties"].(httpdocs.Schema)
@@ -65,6 +73,7 @@ func OpenAPI(lookup, protected bool) any {
 			}
 			props["platform"] = httpdocs.Schema{"type": "string", "minLength": 1}
 			props["inputs"].(httpdocs.Schema)["nullable"] = false
+			props["revision"].(httpdocs.Schema)["description"] = "Optional catalog revision from provider ownership. Requests from a different revision fail with 409."
 			props["media"] = httpdocs.Schema{"type": "string", "enum": []string{"", "covers", "none"}, "description": "Empty: inventory all selected media; covers: selected covers only; none: no asset bytes. Large media may take minutes to hash."}
 			responses := errors()
 			responses["200"] = httpdocs.Response("Selection, coverage, pinned cards/assets and provenance", selection)

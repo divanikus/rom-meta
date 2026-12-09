@@ -66,7 +66,7 @@ func sameArcadeFoldFamily(a, b string, r ArcadeRouting) bool {
 
 // A new routing hash must not silently duplicate a previously imported set
 // in another platform. Relocation must eventually update every old binding.
-func arcadePreviousBindingConflicts(root, current string, selected map[string]ArcadeBinding) ([]string, error) {
+func arcadePreviousBindingConflicts(root, current string, selected map[string]ArcadeBinding, legacyUnique map[string]bool) ([]string, error) {
 	base := filepath.Join(root, "bindings", "romsets", "mame")
 	snapshots, err := catalogfs.ReadDir(base)
 	if os.IsNotExist(err) {
@@ -87,7 +87,12 @@ func arcadePreviousBindingConflicts(root, current string, selected map[string]Ar
 		for _, name := range sortedArcadeKeys(selected) {
 			next := selected[name]
 			old, exists := previous[name]
-			if exists && (old.Platform != next.Platform || old.Game != next.Game || old.Release != next.Release) {
+			nextEdition := next.Edition
+			if old.Edition == "" && legacyUnique[name] {
+				nextEdition = ""
+			}
+			if exists && (old.Platform != next.Platform || old.Game != next.Game || old.Release != next.Release ||
+				old.Edition != nextEdition || legacyUnique != nil && old.Family != "" && old.Family != next.Family) {
 				conflicts = append(conflicts, fmt.Sprintf("%s already bound in snapshot %s to %s/%s; platform/card moves require review", name, snapshot.Name(), old.Platform, old.Game))
 			}
 		}

@@ -50,7 +50,7 @@ func mameFixture(t *testing.T, folded bool, selected []string) (string, dat.Arca
 <machine name="e" cloneof="d" sourcefile="capcom/cps1.cpp"><description>Beta (USA)</description><rom name="e.rom" size="1" crc="56789012"/></machine>
 <machine name="home"><description>Computer</description></machine></mame>`})
 	zipFile(classes, map[string]string{"mame.ini": ";; MAME.ini 0.289\n[ROOT_FOLDER]\na\nb\nc\nd\ne\n", "mess.ini": ";; MESS.ini 0.289\n[ROOT_FOLDER]\nhome\n", "category.ini": ";; CATEGORY.ini 0.289\n[Shooter / Misc.]\na\nb\nc\nd\ne\n[Computer / Home]\nhome\n"})
-	r, err := dat.ImportArcade(input, dat.ArcadeOptions{ImportOptions: dat.ImportOptions{DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: folded, Sets: selected})
+	r, err := dat.ImportArcade(input, dat.ArcadeOptions{ImportOptions: dat.ImportOptions{Schema: 1, DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: folded, Sets: selected})
 	if err != nil {
 		t.Fatal(err)
 	}

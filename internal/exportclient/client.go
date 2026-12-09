@@ -358,6 +358,63 @@ func Build(ctx context.Context, options Options) (*Job, error) {
 	return job, nil
 }
 
+// Validate coverage against the inputs the client actually observed.
+// Slot membership is a catalog decision, never permission to add files.
+func validateDiscCoverage(input exporter.ExportInput, record *exporter.Record) error {
+	c := record.DiscCoverage
+	single := record.MatchedBy == "disc-hash" || record.MatchedBy == "disc-chd-header"
+	if single && (c == nil || record.Status != "matched" || record.MatchedBy == "disc-hash" && input.Kind != "payload" || record.MatchedBy == "disc-chd-header" && input.Disc == nil) {
+		return fmt.Errorf("API changed single-disc evidence")
+	}
+	if c == nil {
+		return nil
+	}
+	if c.Unresolved {
+		if record.Status != "ambiguous" || len(c.Present)+len(c.Missing) != 0 {
+			return fmt.Errorf("invalid unresolved disc coverage")
+		}
+		return nil
+	}
+	count := 1
+	switch input.Kind {
+	case "playlist":
+		count = len(input.Parts)
+	case "catalog":
+		count = len(input.Catalog.Files)
+	case "payload", "disc":
+		if record.Status == "matched" && !single {
+			return fmt.Errorf("API changed disc coverage proof")
+		}
+	default:
+		return fmt.Errorf("unexpected disc coverage")
+	}
+	total := len(c.Present) + len(c.Missing)
+	if count == 0 || len(c.Present) != count || total > 32 {
+		return fmt.Errorf("API changed disc coverage count")
+	}
+	seen := [33]bool{}
+	required, optional := false, false
+	for i, group := range [][]exporter.DiscPosition{c.Present, c.Missing} {
+		for _, slot := range group {
+			if slot.Number < 0 || slot.Number > total || seen[slot.Number] || i == 1 && (slot.Disc != "" || record.Status == "matched" && !slot.Optional) {
+				return fmt.Errorf("invalid disc coverage slot")
+			}
+			seen[slot.Number] = true
+			optional = optional || slot.Optional
+			required = required || !slot.Optional
+		}
+	}
+	if total == 1 && c.Present[0].Card != "" {
+		return fmt.Errorf("single disc must be local")
+	}
+	// Required-only pairs can report an isolated installer as incomplete.
+	incomplete := count == 1 && record.Status == "ambiguous" && len(c.Missing) > 0
+	if (!optional && total > 1 && !incomplete) || !required || seen[0] && seen[total] || record.Status == "matched" && input.Kind == "playlist" && c.Present[0].Optional {
+		return fmt.Errorf("invalid disc coverage")
+	}
+	return nil
+}
+
 func validateRecord(input exporter.ExportInput, record *exporter.Record, system string, assets map[string]catalogapi.ExportAsset) error {
 	record.InputGuard = input.Guard
 	if record.ROM != input.ROM || !exporter.ValidInputPath(record.ROM) {
@@ -368,12 +425,18 @@ func validateRecord(input exporter.ExportInput, record *exporter.Record, system 
 	default:
 		return fmt.Errorf("invalid export status")
 	}
+	if (record.Addon != nil || record.AddonFor != "") && (record.Status != "unsupported" || record.Game != "" || record.Edition != "" || record.Release != "" || record.MetadataRelease != "" || record.Variant != "" || record.MatchedBy != "" || len(record.Media) > 0) {
+		return fmt.Errorf("API promoted an add-on to a game")
+	}
+	if err := validateDiscCoverage(input, record); err != nil {
+		return err
+	}
 	if input.Kind == "unsupported" {
 		if record.Status != "unsupported" || record.SHA1 != "" || len(record.Playlist) > 0 || len(record.Media) > 0 {
 			return fmt.Errorf("API changed unsupported input")
 		}
 	} else if input.Kind == "disc" {
-		if record.Representation != "chd-container" || record.Payload != nil || !reflect.DeepEqual(input.Disc, record.Disc) || record.Size != discInputSize(input) || record.SHA1 != "" || record.Member != "" || record.Catalog != nil || record.Status == "matched" && record.MatchedBy != "name" && record.MatchedBy != "game-name" && record.MatchedBy != "variant-chd-header" {
+		if record.Representation != "chd-container" || record.Payload != nil || !reflect.DeepEqual(input.Disc, record.Disc) || record.Size != discInputSize(input) || record.SHA1 != "" || record.Member != "" || record.Catalog != nil || record.Status == "matched" && record.MatchedBy != "name" && record.MatchedBy != "game-name" && record.MatchedBy != "variant-chd-header" && record.MatchedBy != "disc-chd-header" {
 			return fmt.Errorf("API changed bounded CHD evidence")
 		}
 	} else if input.Kind == "catalog" {
@@ -413,7 +476,7 @@ func validateRecord(input exporter.ExportInput, record *exporter.Record, system 
 				return fmt.Errorf("API changed playlist member")
 			}
 			if proof.Kind == "disc" {
-				if part.Size != discInputSize(proof) || part.SHA1 != "" || !reflect.DeepEqual(part.Disc, proof.Disc) || part.MatchedBy != "name" && part.MatchedBy != "game-name" && part.MatchedBy != "variant-chd-header" {
+				if part.Size != discInputSize(proof) || part.SHA1 != "" || !reflect.DeepEqual(part.Disc, proof.Disc) || part.MatchedBy != "name" && part.MatchedBy != "game-name" && part.MatchedBy != "variant-chd-header" && part.MatchedBy != "disc-chd-header" {
 					return fmt.Errorf("API changed playlist CHD evidence")
 				}
 			} else if part.Size != proof.Proof.Size || part.SHA1 != proof.Proof.SHA1 || part.Disc != nil {

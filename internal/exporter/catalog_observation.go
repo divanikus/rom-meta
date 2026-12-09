@@ -119,10 +119,25 @@ func (resolver *LookupResolver) bindCatalog(input ObservedInput, allowGame bool)
 		record.Reason = "catalog names require explicit game_binding; dump identity is unverified"
 		return record, nil
 	}
+	if holdAddon(resolver.index, &record) {
+		return record, nil
+	}
+	if resolver.index != nil && resolver.index.native != nil && !input.Catalog.Directory && nativeSuggestions(resolver.Catalog.Root, resolver.index, &record) {
+		return record, nil
+	}
 	translated := translationInput(&record)
 	name := filepath.Base(input.ROM)
 	if !input.Catalog.Directory {
 		name = strings.TrimSuffix(name, filepath.Ext(name))
+	}
+	if input.Catalog.Directory && !translated {
+		names := make([]string, 0, len(input.Catalog.Files))
+		for _, file := range input.Catalog.Files {
+			names = append(names, catalogMemberName(file.Name))
+		}
+		if handled, err := resolver.bindDeclaredDiscSet(&record, names); handled || err != nil {
+			return record, err
+		}
 	}
 	// Match complete authority/release names including qualifiers. A name is not a hash.
 	candidates := resolver.index.nameCandidates(name)

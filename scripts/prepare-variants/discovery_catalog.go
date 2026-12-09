@@ -158,7 +158,7 @@ func (c *discoveryCatalog) load(p string) error {
 		if err != nil {
 			return err
 		}
-		ff, err := planFile(c.options.Catalog, filepath.Join(key, "fingerprints.yaml"), true)
+		ff, err := planFingerprints(c.options.Catalog, filepath.Join(key, "fingerprints.yaml"), gf.data)
 		if err != nil {
 			return err
 		}
@@ -188,7 +188,11 @@ func (c *discoveryCatalog) load(p string) error {
 				add(c.names, g, titleBase(a))
 			}
 		}
-		err = catalogyaml.Mapping(catalogyaml.Value(gd.Root(), "releases"), func(name string, n *yaml.Node) error {
+		err = eachRelease(gd, func(edition, name string, n *yaml.Node) error {
+			if edition != "" {
+				ed := catalogyaml.Value(catalogyaml.Value(gd.Root(), "editions"), edition)
+				add(c.names, g, titleBase(catalogyaml.Scalar(catalogyaml.Value(ed, "title"))))
+			}
 			for _, a := range []string{name, catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(n, "authority"), "entry_name"))} {
 				add(c.full, g, a)
 				add(c.names, g, titleBase(a))
@@ -270,6 +274,12 @@ func (c *discoveryCatalog) search(p, text string) []*gameChoice {
 }
 func (c *discoveryCatalog) fresh() error {
 	for _, f := range c.files {
+		if f.generated {
+			if err := checkAbsent(f); err != nil {
+				return err
+			}
+			continue
+		}
 		now, err := catalogfs.Stat(f.source)
 		if err != nil {
 			return err

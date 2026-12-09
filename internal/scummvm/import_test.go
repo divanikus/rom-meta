@@ -10,7 +10,9 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalog"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/store"
 )
@@ -96,7 +98,7 @@ func TestImportPreviewApplyReplayAndUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.Added != 2 || preview.SkippedGeneric != 1 || preview.Selected != 2 || preview.WrittenFiles != 0 {
+	if preview.Schema != 2 || preview.Added != 2 || preview.SkippedGeneric != 1 || preview.Selected != 2 || preview.WrittenFiles != 0 {
 		t.Fatalf("wrong preview: %+v", preview)
 	}
 	if _, err := os.Stat(options.DataRoot); !os.IsNotExist(err) {
@@ -110,21 +112,30 @@ func TestImportPreviewApplyReplayAndUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applied.WrittenFiles != 6 {
+	if applied.Schema != 2 || applied.WrittenFiles != 6 {
 		t.Fatalf("expected cards, platform files and snapshot: %+v", applied)
 	}
 	if _, err := os.Stat(filepath.Join(applied.SnapshotPath, "games.txt")); err != nil {
 		t.Fatal(err)
 	}
-	cards, err := readExisting(filepath.Join(options.DataRoot, "platforms", Platform))
+	cards, err := readExistingGames(filepath.Join(options.DataRoot, "platforms", Platform))
 	if err != nil {
 		t.Fatal(err)
 	}
 	card := cards["scumm:tentacle"]
 	// Preserve a curated title, unknown fields, provider metadata and downloaded
 	// media, even after the card directory is renamed by the user.
-	edited := strings.Replace(string(card.contents), `title: "Day of the Tentacle"`, `title: "Curated title"`, 1)
-	edited = strings.Replace(edited, "scummvm:\n", "scummvm:\n  user_note: source-note\n", 1)
+	if err := catalogyaml.Set(card.document.Root(), "title", &yaml.Node{Kind: yaml.ScalarNode, Value: "Curated title"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalogyaml.Set(card.origins[0], "user_note", &yaml.Node{Kind: yaml.ScalarNode, Value: "source-note"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := card.document.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := string(data)
 	edited += "\ncustom_field: keep-me\nsources:\n  launchbox:\n    matches: []\n"
 	if err := os.WriteFile(card.path, []byte(edited), 0o600); err != nil {
 		t.Fatal(err)
@@ -174,7 +185,7 @@ func TestImportPreviewApplyReplayAndUpdate(t *testing.T) {
 	if err != nil || string(media) != "existing image" {
 		t.Fatalf("media changed: %s %v", media, err)
 	}
-	cards, err = readExisting(filepath.Join(options.DataRoot, "platforms", Platform))
+	cards, err = readExistingGames(filepath.Join(options.DataRoot, "platforms", Platform))
 	if err != nil || len(cards) != 3 {
 		t.Fatalf("IDs lost or collapsed: %d %v", len(cards), err)
 	}
@@ -219,7 +230,7 @@ func TestImportConflictChangesNothing(t *testing.T) {
 	if _, err := Import(options); err != nil {
 		t.Fatal(err)
 	}
-	cards, _ := readExisting(filepath.Join(options.DataRoot, "platforms", Platform))
+	cards, _ := readExistingGames(filepath.Join(options.DataRoot, "platforms", Platform))
 	card := cards["scumm:tentacle"]
 	second := filepath.Join(options.DataRoot, "platforms", Platform, "Duplicate", "game.yaml")
 	if err := os.MkdirAll(filepath.Dir(second), 0o755); err != nil {
@@ -271,7 +282,7 @@ func TestOriginIsNotProviderMetadata(t *testing.T) {
 	if _, err := Import(options); err != nil {
 		t.Fatal(err)
 	}
-	cards, _ := readExisting(filepath.Join(options.DataRoot, "platforms", Platform))
+	cards, _ := readExistingGames(filepath.Join(options.DataRoot, "platforms", Platform))
 	doc, _ := catalogyaml.Parse(cards["scumm:tentacle"].contents)
 	if catalogyaml.Value(doc.Root(), "sources") != nil {
 		t.Fatal("seed falsely claims fetched provider metadata")
@@ -311,4 +322,13 @@ func TestImportRejectsConflictingPathsAndUnidentifiedFilesBeforeWriting(t *testi
 	if string(contents) != "unidentified media" {
 		t.Fatal("unidentified files changed")
 	}
+}
+
+func readExistingGames(platformPath string) (map[string]existingGame, error) {
+	version, err := catalogschema.DetectPlatformVersion(platformPath)
+	if err != nil {
+		return nil, err
+	}
+	existing, err := readExisting(platformPath, version, nil)
+	return existing.games, err
 }

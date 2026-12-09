@@ -269,3 +269,40 @@ func TestHandlerListsAndServesFoldMediaVariants(t *testing.T) {
 		t.Fatalf("variant bytes lost: %v", found)
 	}
 }
+
+func TestBrowserUnderscoreCard(t *testing.T) {
+	root := t.TempDir()
+	platform := filepath.Join(root, "platforms", "Console")
+	writeTestFile(t, filepath.Join(platform, "_Orbit", "game.yaml"), "title: Orbit\nreleases:\n  Example: {}\n")
+	writeTestFile(t, filepath.Join(platform, "_support", "notes.txt"), "service")
+	writeTestFile(t, filepath.Join(platform, ".hidden", "game.yaml"), "title: Hidden\n")
+	writeTestFile(t, filepath.Join(platform, "[BIOS] Test", "game.yaml"), "title: BIOS\n")
+	h, err := Handler(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var platforms []platformItem
+	requestJSON(t, h, "/api/platforms", &platforms)
+	if len(platforms) != 1 || platforms[0].GameCount != 1 {
+		t.Fatal(platforms)
+	}
+	for _, suffix := range []string{"&names=1", "&game=_Orbit", ""} {
+		var result gamesResponse
+		requestJSON(t, h, "/api/games?platform=Console"+suffix, &result)
+		if len(result.Games) != 1 || result.Games[0].Folder != "_Orbit" || result.Games[0].SummaryError != "" {
+			t.Fatal(result)
+		}
+	}
+	var fp fingerprintsResponse
+	requestJSON(t, h, "/api/fingerprints?platform=Console&game=_Orbit", &fp)
+	if fp.Game != "_Orbit" {
+		t.Fatal(fp)
+	}
+	for _, path := range []string{"/api/games?platform=Console&game=_support", "/api/games?platform=_Console&names=1"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 400 {
+			t.Fatal(path, w.Code)
+		}
+	}
+}

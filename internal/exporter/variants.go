@@ -2,9 +2,11 @@ package exporter
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
+	"rommeta/internal/catalogmodel"
 	"rommeta/internal/catalogyaml"
 )
 
@@ -15,7 +17,7 @@ func (fp fingerprint) targetName() string {
 	return fp.release
 }
 func (fp fingerprint) targetKey() string {
-	return fp.game.path + "\x00" + fp.release + "\x00" + fp.variant
+	return fp.game.path + "\x00" + fp.edition + "\x00" + fp.release + "\x00" + fp.variant
 }
 
 func translationInput(record *Record) bool {
@@ -24,6 +26,16 @@ func translationInput(record *Record) bool {
 }
 
 func attachFingerprintRecord(root string, fp fingerprint, record *Record, profile Profile, system string) error {
+	if fp.game.native {
+		if err := loadGameDocument(root, fp.game); err != nil {
+			return err
+		}
+		projected, err := nativeGame(fp.game, fp.edition, fp.release, fp.variant)
+		if err != nil {
+			return err
+		}
+		fp.game = projected
+	}
 	if fp.variant == "" {
 		return attachRecord(root, fp.game, fp.release, record, profile, system)
 	}
@@ -38,7 +50,7 @@ func attachFingerprintRecord(root string, fp fingerprint, record *Record, profil
 		}
 		g.root = doc
 	}
-	chain, base, err := catalogyaml.VariantChain(g.root, fp.variant)
+	chain, base, byName, err := catalogmodel.SelectedVariants(g.root, fp.variant, g.owners != nil)
 	if err != nil {
 		return err
 	}
@@ -46,18 +58,10 @@ func attachFingerprintRecord(root string, fp fingerprint, record *Record, profil
 		return err
 	}
 	record.Release, record.Variant = "", fp.variant
-	node := catalogyaml.Value(catalogyaml.Value(g.root, "variants"), fp.variant)
-	info := &VariantInfo{Title: field(node, "title"), Kind: field(node, "kind"), BasedOn: field(node, "based_on"), Chain: chain, Group: field(node, "group"), Version: field(node, "version")}
-	allVariants, err := catalogyaml.Variants(g.root)
-	if err != nil {
-		return err
-	}
+	selected := byName[fp.variant]
+	info := &VariantInfo{Title: selected.Title, Kind: selected.Kind, BasedOn: selected.BasedOn, Chain: chain, Group: selected.Group, Version: selected.Version}
 	for _, owner := range chain[1:] {
-		for _, variant := range allVariants {
-			if variant.Name == owner {
-				info.Ancestors = append(info.Ancestors, variant)
-			}
-		}
+		info.Ancestors = append(info.Ancestors, byName[owner])
 	}
 	record.VariantInfo = info
 	selection := "base"
@@ -99,6 +103,9 @@ func attachFingerprintRecord(root string, fp fingerprint, record *Record, profil
 			}
 		}
 		baseRegions := catalogyaml.Strings(catalogyaml.Value(catalogyaml.Value(catalogyaml.Value(g.root, "releases"), record.MetadataRelease), "regions"))
+		if len(baseRegions) == 0 {
+			baseRegions = g.discRegions
+		}
 		media, warnings, err := resolveMedia(root, g, owner, record.ROM, profile, true, system, baseRegions, []string{owner})
 		if err != nil {
 			return err
@@ -111,6 +118,11 @@ func attachFingerprintRecord(root string, fp fingerprint, record *Record, profil
 			if !strings.HasPrefix(warning, "no eligible local ") {
 				record.Warnings = append(record.Warnings, warning)
 			}
+		}
+	}
+	if fallback := g.displayDefault; fallback != nil {
+		if err := fillVariantDefault(root, fallback, record, profile, system); err != nil {
+			return err
 		}
 	}
 	var title string
@@ -130,7 +142,7 @@ func attachFingerprintRecord(root string, fp fingerprint, record *Record, profil
 	if record.TitleContext != nil {
 		context.Regions = record.TitleContext.Regions
 	}
-	context.Regional = cleanRegionalTitle(title, context)
+	context.Regional = cleanRegionalTitle(title, context, nil)
 	// Input language belongs to the derivative, not to its untranslated base.
 	context.Languages = sortedTitleValues(info.Languages)
 	if info.Version != "" {
@@ -149,6 +161,39 @@ func attachFingerprintRecord(root string, fp fingerprint, record *Record, profil
 		filtered = append(filtered, warning)
 	}
 	record.Warnings = filtered
+	return nil
+}
+
+// fillVariantDefault supplements a migrated game-only variant after all
+// explicit and game-wide choices. Only the borrowed values carry a donor.
+// The native snapshot verifier still sees an unqualified variant.
+func fillVariantDefault(root string, g *game, r *Record, profile Profile, system string) error {
+	basis := catalogyaml.DefaultRelease(g.root)
+	for key, v := range resolveFields(g, basis, profile) {
+		if _, ok := r.Fields[key]; ok || key == "title" {
+			continue
+		}
+		v.Selection = "game"
+		if v.FromRelease == "" {
+			v.FromRelease = basis
+		}
+		r.Fields[key] = v
+	}
+	profile.Selection.Media = maps.Clone(profile.Selection.Media)
+	for role := range r.Media {
+		delete(profile.Selection.Media, role)
+	}
+	media, _, err := resolveMedia(root, g, basis, r.ROM, profile, false, system)
+	if err != nil {
+		return err
+	}
+	for role, asset := range media {
+		asset.Selection = "game"
+		if asset.FromRelease == "" {
+			asset.FromRelease = basis
+		}
+		r.Media[role] = asset
+	}
 	return nil
 }
 

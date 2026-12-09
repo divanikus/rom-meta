@@ -2,6 +2,8 @@ package serveui
 
 import (
 	"context"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -17,7 +19,25 @@ type summaryEntry struct {
 }
 
 func safeCatalogName(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+	return safeSegment(name) && !strings.HasPrefix(name, "_")
+}
+
+func safeSegment(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.HasPrefix(name, ".")
+}
+
+// An underscore-prefixed request must name an actual card. Keep service
+// directories out of direct queries as well as platform listings.
+func (s *server) safeGameName(platform, name string) bool {
+	if !safeSegment(name) {
+		return false
+	}
+	if !strings.HasPrefix(name, "_") {
+		return true
+	}
+	dir := filepath.Join(s.root, "platforms", s.resolvePlatform(platform))
+	info, err := os.Lstat(filepath.Join(dir, name))
+	return err == nil && catalogfs.IsCardDir(dir, fs.FileInfoToDirEntry(info))
 }
 
 func (s *server) gameSummaries(ctx context.Context, platform string, folders []string) ([]gameListItem, error) {

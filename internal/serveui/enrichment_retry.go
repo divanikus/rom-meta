@@ -76,7 +76,7 @@ func (s *server) retryEnrichmentTask(id string, index int) (libraryOperation, er
 		Workers: enrichment.Concurrency(enrichment.Options{Concurrency: concurrency, ConcurrencySet: concurrency > 0}, config, enrichment.Job{Source: task.Source, Type: task.Type})}
 	now := time.Now().UTC()
 	child := &libraryOperation{ID: operationID(), Kind: "enrichment", Platform: platform, State: "ready", Revision: 1, Created: now, Updated: now, stamp: options.Revision,
-		Enrichment: &enrichmentState{Platforms: []string{platform}, Concurrency: concurrency, Jobs: []enrichmentTask{copyTask}}}
+		Enrichment: &enrichmentState{History: parent.Enrichment.History, StageBytes: parent.Enrichment.StageBytes, Platforms: []string{platform}, Concurrency: concurrency, Jobs: []enrichmentTask{copyTask}}}
 	s.operations[child.ID] = child
 	task.RetryOperation = child.ID
 	parent.Updated = now

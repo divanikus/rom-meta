@@ -11,9 +11,9 @@ Start with the [illustrated web walkthrough](web-walkthrough.md),
 | Import and enrich | [CLI workflow](cli-workflow.md), [fetch](fetch.md) |
 | Arcade or ScummVM input | [MAME import](arcade-import.md), [ScummVM](scummvm.md) |
 | Prepare translations/hacks | [Variants and inherited metadata](catalog-variants.md), [staging helper](prepare-variants.md) |
-| Understand catalog files | [Metadata model](portable-metadata.md), [storage](catalog-storage.md) |
+| Understand catalog files | [Metadata model](portable-metadata.md), [v1 and v2 inspection](catalog-v2.md), [storage](catalog-storage.md) |
 | Import, enrich, edit cards and review folds in the browser | [Library management](catalog-editing.md) |
-| Manage retained backups | [Optional backups and deletion](catalog-backups.md) |
+| Manage backups, inspect history and reverse transactions | [Retained backups](catalog-backups.md), [local history](catalog-backups.md#local-history) |
 | Review game boundaries | [Identity rules](regional-content-identity.md), [fold plans](reviewed-fold-plans.md), [splits](reviewed-content-splits.md) |
 | Export ROM sets / new platforms | [Generic input handling and evidence](romset-export.md) |
 | Select platforms / identify folders | [Codes, aliases and export support](platform-selection.md) |

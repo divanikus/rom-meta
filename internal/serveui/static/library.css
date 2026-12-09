@@ -192,3 +192,18 @@ article.operation-detail{position:relative}.operation-dismiss-close{position:abs
 .export-issue{display:grid;grid-template-columns:18px minmax(0,1fr);gap:12px}.export-issue-include{width:18px;height:18px;margin:3px 0 0;accent-color:var(--accent);cursor:pointer}.export-issue-content{min-width:0}.export-issue.is-excluded .export-issue-content{opacity:.55}
 .export-issue-tools{margin:12px 0}.export-issue-tools>input{flex:1 1 200px;min-width:150px;max-width:260px}.export-issue-tools>button{font-size:13px}.export-issue-tools>input,.export-issue-tools>button{min-height:36px;box-sizing:border-box}
 .export-suggestions{margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--panel);border-radius:3px}.export-suggestion-choices,.export-suggestion-option{display:flex;align-items:center;justify-content:flex-start;gap:12px;flex-wrap:wrap}.export-suggestion-choices{padding-top:6px}.export-suggestions strong{overflow-wrap:anywhere;max-width:52ch}.export-accept-suggestion{flex-shrink:0;font-size:13px;padding:6px 10px}.export-suggestion-choices>.tab-button{font-size:13px;padding:6px 10px}.export-suggestions>small{margin-top:0}
+
+.history-panel{min-width:0}.history-panel .management-heading{margin-bottom:14px}.history-panel .management-heading h2{margin:0}
+#history-filters{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin:8px 0 20px}
+#history-filters label{flex:1 1 150px;min-width:0;margin:0;gap:5px}
+.history-group{margin:24px 0 12px}.history-group h3 code{font-size:12px;color:var(--muted);font-weight:400}
+.history-group .backup-row{gap:12px;margin-top:8px;flex-wrap:wrap}
+.history-group .backup-row>div{flex:1 1 220px}.history-group .backup-row span{font-size:14px}
+.history-panel h3.history-title{margin:18px 0}.history-panel .history-backup{display:flex;align-items:center;gap:8px}
+.history-diff{overflow:auto;max-height:44vh;margin:20px 0;border:1px solid var(--line);border-radius:6px}
+.history-diff table{width:100%;min-width:490px;border-collapse:collapse;table-layout:fixed;font-size:13px;text-align:left}
+.history-diff caption{padding:12px;text-align:left;color:var(--muted)}.history-diff th,.history-diff td{padding:10px;border-top:1px solid var(--line);vertical-align:top;text-align:left;font-weight:400}
+.history-diff thead th{position:sticky;top:0;background:var(--panel2);font-weight:600}
+.history-diff small{display:block;font-size:11px;color:var(--accent);margin-bottom:5px}
+.history-diff code{font-size:12px;overflow-wrap:anywhere}
+@media(max-width:600px){.history-panel .operation-facts{grid-template-columns:80px minmax(0,1fr)}#history-filters label{flex-basis:100%}}

@@ -14,6 +14,7 @@ func TestCatalogWriterScope(t *testing.T) {
 		{[]string{"catalog", "fold", "--apply", "--help"}, "", false},
 		{[]string{"catalog", "fold", "--data-root", "/catalog"}, "/catalog", false},
 		{[]string{"export", "--apply", "--data-root", "/catalog"}, "", false},
+		{[]string{"catalog", "migrate", "--apply", "--data-root", "/catalog"}, "", false},
 		{[]string{"serve", "--edit", "--data-root", "/catalog"}, "", false},
 	} {
 		root, write := catalogWriterRoot(tt.args)

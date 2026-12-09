@@ -12,11 +12,8 @@ import (
 // publishImportedPlatform cleans up incomplete writes, but retains a complete
 // stage when activation fails. The rename function is injected for fault tests.
 func publishImportedPlatform(platformPath string, prepare func(string) (int, error), rename func(string, string) error) (int, error) {
-	if err := catalogchanges.Touch(platformPath); err != nil {
-		return 0, err
-	}
 	parent := filepath.Dir(platformPath)
-	if err := catalogfs.MkdirAll(parent, 0o755); err != nil {
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return 0, err
 	}
 	stagePath, err := os.MkdirTemp(parent, "."+filepath.Base(platformPath)+".import-")
@@ -26,11 +23,14 @@ func publishImportedPlatform(platformPath string, prepare func(string) (int, err
 	prepared := false
 	defer func() {
 		if !prepared {
-			_ = catalogfs.RemoveAll(stagePath)
+			_ = os.RemoveAll(stagePath)
 		}
 	}()
 	writes, err := prepare(stagePath)
-	if err != nil {
+	if err != nil || writes == 0 {
+		return 0, err
+	}
+	if err := catalogchanges.Touch(platformPath); err != nil {
 		return 0, err
 	}
 	// MkdirTemp is private while preparing, but a published platform must remain

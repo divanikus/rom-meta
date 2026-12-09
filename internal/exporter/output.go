@@ -74,10 +74,17 @@ func RenderGamelist(plan *Plan) ([]byte, error) {
 	return append([]byte(xml.Header), append(body, '\n')...), nil
 }
 
+// Keep unbound supplements and incomplete sets in reports only. Other
+// ordinary files retain their existing filename-only fallback.
+func playableRecord(plan *Plan, r Record) bool {
+	needsMatch := systems[plan.System].Arcade || r.Catalog != nil || r.Representation == "romset-payload" || r.DiscCoverage != nil
+	return r.Status != "unsupported" && (!needsMatch || r.Status == "matched")
+}
+
 func gamelistRecords(plan *Plan) xmlList {
 	list := xmlList{Games: []xmlGame{}}
 	for _, r := range plan.Records {
-		if !r.Hidden && (r.Status == "unsupported" || (systems[plan.System].Arcade || r.Catalog != nil || r.Representation == "romset-payload") && r.Status != "matched") {
+		if !r.Hidden && !playableRecord(plan, r) {
 			continue
 		}
 		get := func(key string) string { return r.Fields[key].Value }

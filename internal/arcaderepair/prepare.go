@@ -120,7 +120,7 @@ func PrepareMatching(root, output, match string, progress func(string)) (Report,
 		progress("Recalculating MAME grouping")
 	}
 	next, err := dat.ImportArcade(filepath.Join(sourceDir, source), dat.ArcadeOptions{
-		ImportOptions:      dat.ImportOptions{DataRoot: filepath.Join(output, "empty")},
+		ImportOptions:      dat.ImportOptions{Schema: 1, DataRoot: filepath.Join(output, "empty")},
 		ClassificationPath: filepath.Join(sourceDir, "classifications.zip"), RoutingPath: filepath.Join(sourceDir, "routing.json"), Fold: true, Sets: selected, Offline: true,
 	})
 	if err != nil {

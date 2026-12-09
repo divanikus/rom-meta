@@ -1,7 +1,7 @@
 # Import existing gamelists
 
 Harvest private ES-DE/EmulationStation metadata and explicitly referenced local
-images, MP4 videos and PDF manuals into an existing catalog:
+images, MP4 videos and PDF manuals into an existing v1 or v2 catalog:
 
 ```shell
 rom-meta gamelist import /path/to/gamelist.xml --data-root /path/to/catalog --collection personal --language ru --report /path/to/preview.json
@@ -131,9 +131,27 @@ selection:
 Importing does not change an existing export profile or installed frontend.
 Review the report before applying and use the ordinary export preview afterward.
 
+## Import into a v2 catalog
+
+V2 reports identify the edition and release. A repeated release key is
+ambiguous unless an existing alias, authority name, legacy key or eligible
+reported MD5 qualifies one edition. A default edition is for display.
+Filename hints and disc component hashes cannot establish a release. Known
+disc and variant names and derivative-labelled paths require review. If
+new evidence points an existing import observation to another owner, its
+report status is `binding-needs-review` and the earlier observation stays in place.
+
+Each imported source observation has a qualified native target. Artwork
+uses an existing release directory name when that name belongs only to the
+matched release. An unambiguous `legacy_keys` directory can provide that
+ownership when editions share a release key. Without a unique directory,
+available metadata is imported and the media gap is reported. The
+importer keeps all previously named v2 media files and allocates a new
+name for changed content.
+
 ## Rename previously imported media
 
-Preview and apply the same naming rules without the original packs:
+For v1 cards, preview and apply the same naming rules without the original packs:
 
 ```shell
 rom-meta gamelist media-names --data-root /path/to/catalog --collection personal --report /path/to/names-preview.json

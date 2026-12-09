@@ -428,8 +428,8 @@ func TestRuneWidthIgnoresANSISequences(t *testing.T) {
 
 func TestRenderSourcesListUsesUserFacingFields(t *testing.T) {
 	config := store.SourcesConfig{
-		Root: "X:\\romsets\\metadata",
-		Path: "X:\\romsets\\metadata\\config\\sources.yaml",
+		Root: "D:\\Example\\Catalog",
+		Path: "D:\\Example\\Catalog\\config\\sources.yaml",
 		Fetch: map[string][]string{
 			"metadata": {"launchbox", "igdb"},
 			"artwork":  {"launchbox"},
@@ -508,7 +508,7 @@ func TestRenderSourcesListCanUseColor(t *testing.T) {
 
 func TestRenderPlatformListUsesReadableBlocks(t *testing.T) {
 	result := platformListResult{
-		DataRoot: `X:\romsets\metadata`,
+		DataRoot: `D:\Example\Catalog`,
 		Platforms: []platformnames.Platform{
 			{
 				Name:    "Sega - Master System - Mark III",
@@ -525,7 +525,7 @@ func TestRenderPlatformListUsesReadableBlocks(t *testing.T) {
 
 	for _, expected := range []string{
 		"Platform registry",
-		`Library: X:\romsets\metadata`,
+		`Library: D:\Example\Catalog`,
 		"Platforms: 1",
 		"Sega - Master System - Mark III",
 		"aliases: mastersystem, sms, Master System / Mark III",
@@ -547,18 +547,18 @@ func TestRenderPlatformListUsesReadableBlocks(t *testing.T) {
 func TestRenderDATImportResultGroupsFields(t *testing.T) {
 	result := dat.ImportResult{
 		Plan: dat.Plan{
-			InputPath:    `D:\Temp\dats\Redump\Sega - Mega CD.zip`,
+			InputPath:    `D:\Example\Dats\Redump\Sega - Mega CD.zip`,
 			Container:    "zip",
 			MemberPath:   "Sega - Mega CD.dat",
 			Format:       "clrmamepro-xml",
 			Authority:    "redump",
 			DatasetName:  "Sega - Mega CD & Sega CD",
 			PlatformName: "Sega - Mega CD & Sega CD",
-			Version:      "2026-05-28 18-06-58",
+			Version:      "2020-01-01 00-00-00",
 			Author:       "redump.org",
-			GameCount:    549,
-			ROMCount:     8426,
-			HashCounts:   dat.HashCounts{CRC32: 8426, MD5: 8426, SHA1: 8426},
+			GameCount:    400,
+			ROMCount:     4000,
+			HashCounts:   dat.HashCounts{CRC32: 4000, MD5: 4000, SHA1: 4000},
 			SampleGames: []dat.GameSample{
 				{Name: "[BIOS] Mega-CD (Japan)"},
 			},
@@ -567,14 +567,14 @@ func TestRenderDATImportResultGroupsFields(t *testing.T) {
 			{Name: "Cliffhanger (USA)"},
 			{Name: "Dragon's Lair (Japan)"},
 		},
-		DataRoot:         `X:\romsets\metadata`,
-		PlatformPath:     `X:\romsets\metadata\platforms\Sega - Mega CD & Sega CD`,
-		GameBundleCount:  263,
-		ReleaseCount:     549,
-		FingerprintCount: 8426,
-		WrittenFileCount: 528,
+		DataRoot:         `D:\Example\Catalog`,
+		PlatformPath:     `D:\Example\Catalog\platforms\Sega - Mega CD & Sega CD`,
+		GameBundleCount:  200,
+		ReleaseCount:     400,
+		FingerprintCount: 4000,
+		WrittenFileCount: 402,
 		Apply:            true,
-		Changes:          dat.ImportChanges{Action: "create", Added: 263},
+		Changes:          dat.ImportChanges{Action: "create", Added: 200},
 	}
 
 	output := renderDATImportResult(result, false)
@@ -582,22 +582,22 @@ func TestRenderDATImportResultGroupsFields(t *testing.T) {
 	for _, expected := range []string{
 		"DAT import summary",
 		"Source",
-		`input: D:\Temp\dats\Redump\Sega - Mega CD.zip`,
+		`input: D:\Example\Dats\Redump\Sega - Mega CD.zip`,
 		"format: clrmamepro-xml; authority: redump",
 		"dataset: Sega - Mega CD & Sega CD",
-		"version: 2026-05-28 18-06-58; author: redump.org",
+		"version: 2020-01-01 00-00-00; author: redump.org",
 		"Catalog",
-		`library: X:\romsets\metadata`,
+		`library: D:\Example\Catalog`,
 		"platform: Sega - Mega CD & Sega CD (auto)",
 		"operation: create new platform",
-		"generated: 263 game bundles, 549 releases, 8,426 fingerprints",
+		"generated: 200 game bundles, 400 releases, 4,000 fingerprints",
 		"Contents",
-		"entries: 549 releases",
-		"payloads: 8,426 ROMs",
-		"hashes: crc32 8,426, md5 8,426, sha1 8,426, sha256 0",
+		"entries: 400 releases",
+		"payloads: 4,000 ROMs",
+		"hashes: crc32 4,000, md5 4,000, sha1 4,000, sha256 0",
 		"Sample releases",
 		"  - Cliffhanger (USA)",
-		"Result: applied; written files: 528",
+		"Result: applied; written files: 402",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("DAT import output missing %q:\n%s", expected, output)
@@ -619,15 +619,15 @@ func TestRenderDATImportResultGroupsFields(t *testing.T) {
 func TestRenderDATImportMergeReportsPlainChanges(t *testing.T) {
 	result := dat.ImportResult{
 		Plan: dat.Plan{
-			InputPath:    `D:\Temp\dats\Nintendo - Nintendo 64.dat`,
+			InputPath:    `D:\Example\Dats\Nintendo - Nintendo 64.dat`,
 			Container:    "file",
 			Format:       "clrmamepro-xml",
 			Authority:    "no-intro",
 			DatasetName:  "Nintendo - Nintendo 64",
 			PlatformName: "Nintendo - Nintendo 64",
 		},
-		DataRoot:         `X:\romsets\metadata`,
-		PlatformPath:     `X:\romsets\metadata\platforms\Nintendo - Nintendo 64`,
+		DataRoot:         `D:\Example\Catalog`,
+		PlatformPath:     `D:\Example\Catalog\platforms\Nintendo - Nintendo 64`,
 		GameBundleCount:  500,
 		ReleaseCount:     900,
 		FingerprintCount: 900,
@@ -657,7 +657,7 @@ func TestRenderDATImportMergeReportsPlainChanges(t *testing.T) {
 
 func TestRenderCatalogFoldResultShowsDryRunAndDetails(t *testing.T) {
 	result := catalogfold.Result{
-		DataRoot:            `X:\romsets\metadata`,
+		DataRoot:            `D:\Example\Catalog`,
 		PlatformFilter:      "Nintendo - Nintendo Entertainment System",
 		PlatformCount:       1,
 		GameCount:           2,
@@ -691,7 +691,7 @@ func TestRenderCatalogFoldResultShowsDryRunAndDetails(t *testing.T) {
 
 	for _, expected := range []string{
 		"Catalog fold summary",
-		`Library: X:\romsets\metadata`,
+		`Library: D:\Example\Catalog`,
 		"Scanned: 1 platforms, 2 games",
 		"Candidates: 1 groups, 1 game bundles to merge, 1 evidence links",
 		"Data to merge: 1 releases, 2 fingerprints",
@@ -715,7 +715,7 @@ func TestRenderCatalogFoldResultShowsDryRunAndDetails(t *testing.T) {
 
 func TestRenderCatalogFoldResultDoesNotShowDryRunNextAfterApply(t *testing.T) {
 	result := catalogfold.Result{
-		DataRoot:            `X:\romsets\metadata`,
+		DataRoot:            `D:\Example\Catalog`,
 		PlatformFilter:      "NEC - PC Engine - TurboGrafx-16",
 		PlatformCount:       1,
 		GameCount:           351,
@@ -760,7 +760,7 @@ func TestRenderCatalogFoldResultDoesNotShowDryRunNextAfterApply(t *testing.T) {
 
 func TestRenderCatalogFoldResultDoesNotRepeatDetailsHintAfterDryRun(t *testing.T) {
 	result := catalogfold.Result{
-		DataRoot:            `X:\romsets\metadata`,
+		DataRoot:            `D:\Example\Catalog`,
 		PlatformFilter:      "Sega - Mega CD & Sega CD",
 		PlatformCount:       1,
 		GameCount:           263,
@@ -802,7 +802,7 @@ func TestRenderCatalogFoldResultDoesNotRepeatDetailsHintAfterDryRun(t *testing.T
 
 func TestRenderCatalogFoldResultShowsNothingToMergeWhenNoCandidates(t *testing.T) {
 	result := catalogfold.Result{
-		DataRoot:      `X:\romsets\metadata`,
+		DataRoot:      `D:\Example\Catalog`,
 		PlatformCount: 1,
 		GameCount:     57,
 		PlatformResults: []catalogfold.PlatformResult{
@@ -938,22 +938,22 @@ func TestRenderCatalogFoldPlatformResultShowsInteractiveSummary(t *testing.T) {
 
 func TestRenderCatalogStatusShowsReadableSummaryAndEmptyGames(t *testing.T) {
 	result := catalogstate.Status{
-		DataRoot:               `X:\romsets\metadata`,
+		DataRoot:               `D:\Example\Catalog`,
 		PlatformCount:          10,
-		GameCount:              9309,
-		ReleaseCount:           19608,
-		GamesWithSourceData:    9000,
-		GamesWithoutSourceData: 309,
-		GamesWithSourceMatches: 6500,
-		GamesCheckedNoMatches:  2500,
+		GameCount:              10000,
+		ReleaseCount:           20000,
+		GamesWithSourceData:    9700,
+		GamesWithoutSourceData: 300,
+		GamesWithSourceMatches: 7000,
+		GamesCheckedNoMatches:  2700,
 		GamesWithLocalMedia:    12,
 		LocalMediaFileCount:    34,
-		GamesWithMediaURLs:     7762,
-		SourceMediaURLCount:    392173,
-		EmptyPlaceholderCount:  2500,
+		GamesWithMediaURLs:     8000,
+		SourceMediaURLCount:    400000,
+		EmptyPlaceholderCount:  2700,
 		SourceCounts: []catalogstate.SourceCount{
-			{Source: "igdb", GameCount: 9309, MatchedGameCount: 1928, NoMatchGameCount: 7381},
-			{Source: "launchbox", GameCount: 9309, MatchedGameCount: 6885, NoMatchGameCount: 2424},
+			{Source: "igdb", GameCount: 10000, MatchedGameCount: 2100, NoMatchGameCount: 7900},
+			{Source: "launchbox", GameCount: 10000, MatchedGameCount: 7400, NoMatchGameCount: 2600},
 		},
 	}
 
@@ -961,23 +961,23 @@ func TestRenderCatalogStatusShowsReadableSummaryAndEmptyGames(t *testing.T) {
 
 	for _, expected := range []string{
 		"Catalog status",
-		`Library: X:\romsets\metadata`,
-		"Catalog: 10 platforms, 9,309 games, 19,608 releases",
-		"Metadata: 6,500 (70%) matched, 2,500 (27%) not matched, 309 (3%) not checked",
-		"Empty games (no metadata found): 2,500 (27%)",
-		"Media: 12 games with files (34 files), 7,762 games with source URLs (392,173 URLs)",
+		`Library: D:\Example\Catalog`,
+		"Catalog: 10 platforms, 10,000 games, 20,000 releases",
+		"Metadata: 7,000 (70%) matched, 2,700 (27%) not matched, 300 (3%) not checked",
+		"Empty games (no metadata found): 2,700 (27%)",
+		"Media: 12 games with files (34 files), 8,000 games with source URLs (400,000 URLs)",
 		"Sources",
 		"source",
 		"matched",
 		"not matched",
 		"checked",
 		"igdb",
-		"1,928 (21%)",
-		"7,381 (79%)",
-		"9,309 (100%)",
+		"2,100 (21%)",
+		"7,900 (79%)",
+		"10,000 (100%)",
 		"launchbox",
-		"6,885 (74%)",
-		"2,424 (26%)",
+		"7,400 (74%)",
+		"2,600 (26%)",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("catalog status output missing %q:\n%s", expected, output)
@@ -990,7 +990,7 @@ func TestRenderCatalogStatusShowsReadableSummaryAndEmptyGames(t *testing.T) {
 
 func TestRenderCatalogStatusCanUseColor(t *testing.T) {
 	result := catalogstate.Status{
-		DataRoot:               `X:\romsets\metadata`,
+		DataRoot:               `D:\Example\Catalog`,
 		PlatformCount:          1,
 		GameCount:              2,
 		ReleaseCount:           3,
@@ -1015,27 +1015,27 @@ func TestRenderCatalogStatusCanUseColor(t *testing.T) {
 
 func TestRenderSourceCoverageReportShowsCheckedMatchedAndEntries(t *testing.T) {
 	report := sourceaudit.CoverageReport{
-		DataRoot:      `X:\romsets\metadata`,
+		DataRoot:      `D:\Example\Catalog`,
 		PlatformCount: 4,
-		GameCount:     1129,
+		GameCount:     1250,
 		LowScore:      120,
 		Sources: []sourceaudit.SourceCoverage{
 			{
 				Source:             "igdb",
-				GameCount:          1129,
-				CoveredGameCount:   1129,
-				MatchedGameCount:   900,
+				GameCount:          1250,
+				CoveredGameCount:   1250,
+				MatchedGameCount:   1000,
 				MissingGameCount:   0,
-				MatchCount:         940,
+				MatchCount:         1050,
 				LowConfidenceCount: 11,
 			},
 			{
 				Source:           "launchbox",
-				GameCount:        1129,
-				CoveredGameCount: 1000,
-				MatchedGameCount: 796,
-				MissingGameCount: 129,
-				MatchCount:       796,
+				GameCount:        1250,
+				CoveredGameCount: 1100,
+				MatchedGameCount: 800,
+				MissingGameCount: 150,
+				MatchCount:       800,
 			},
 		},
 	}
@@ -1044,8 +1044,8 @@ func TestRenderSourceCoverageReportShowsCheckedMatchedAndEntries(t *testing.T) {
 
 	for _, expected := range []string{
 		"Source coverage",
-		`Library: X:\romsets\metadata`,
-		"Catalog: 4 platforms, 1,129 games, 2 sources",
+		`Library: D:\Example\Catalog`,
+		"Catalog: 4 platforms, 1,250 games, 2 sources",
 		"Low score threshold: 120",
 		"Sources",
 		"checked",
@@ -1054,14 +1054,14 @@ func TestRenderSourceCoverageReportShowsCheckedMatchedAndEntries(t *testing.T) {
 		"missing",
 		"entries",
 		"igdb",
-		"1,129 (100%)",
-		"900 (80%)",
-		"229 (20%)",
-		"940",
+		"1,250 (100%)",
+		"1,000 (80%)",
+		"250 (20%)",
+		"1,050",
 		"11",
 		"launchbox",
-		"1,000 (89%)",
-		"129 (11%)",
+		"1,100 (88%)",
+		"150 (12%)",
 		"Next: rerun with --details",
 	} {
 		if !strings.Contains(output, expected) {
@@ -1075,7 +1075,7 @@ func TestRenderSourceCoverageReportShowsCheckedMatchedAndEntries(t *testing.T) {
 
 func TestRenderSourceCoverageReportCanUseColor(t *testing.T) {
 	report := sourceaudit.CoverageReport{
-		DataRoot:      `X:\romsets\metadata`,
+		DataRoot:      `D:\Example\Catalog`,
 		PlatformCount: 1,
 		GameCount:     2,
 		LowScore:      120,

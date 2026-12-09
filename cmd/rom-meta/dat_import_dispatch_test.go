@@ -75,7 +75,8 @@ func TestDATImportDetectsMAMEAndUsesCurrentDirectory(t *testing.T) {
 			if err = json.Unmarshal(b, &preview); err != nil {
 				t.Fatal(err)
 			}
-			if preview.Counts["games"] != 1 || preview.Counts["selected"] != 2 || preview.Counts["excluded"] != 1 {
+			if preview.Schema != 2 || preview.Bindings["sf2"].Edition != "base" || preview.Counts["games"] != 1 ||
+				preview.Counts["selected"] != 2 || preview.Counts["excluded"] != 1 {
 				t.Fatalf("MAME did not use classified default fold: %#v", preview.Counts)
 			}
 			if _, err := os.Stat("platforms"); !os.IsNotExist(err) {

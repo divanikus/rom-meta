@@ -139,6 +139,13 @@ func update(game string, changes map[string]func() (io.ReadCloser, error), remov
 	indexes.Delete(game)
 	return nil
 }
+
+// PreservePackAttributes gives a private staged archive the original pack's
+// permissions and, on Linux, its ownership, just like a packed member update.
+func PreservePackAttributes(file *os.File, original os.FileInfo) error {
+	return packAttributes(file, original)
+}
+
 func writePack(game, pack string, before os.FileInfo, changes map[string]func() (io.ReadCloser, error)) error {
 	name := filepath.Join(game, pack)
 	var old *zip.ReadCloser
@@ -155,67 +162,8 @@ func writePack(game, pack string, before os.FileInfo, changes map[string]func() 
 		return err
 	}
 	defer func() { tmp.Close(); os.Remove(tmp.Name()) }()
-	z := torrentzip.NewStreamWriter(tmp)
-	existing := map[string]*zip.File{}
-	if old != nil {
-		for _, f := range old.File {
-			if !f.FileInfo().IsDir() {
-				f.Name = zipName(f)
-				existing[f.Name] = f
-			}
-		}
-	}
-	names := map[string]bool{}
-	for n := range existing {
-		names[n] = true
-	}
-	for n := range changes {
-		names[n] = true
-	}
-	order := make([]string, 0, len(names))
-	for n := range names {
-		order = append(order, n)
-	}
-	sort.Slice(order, func(i, j int) bool { return torrentzip.CompareNames(order[i], order[j]) < 0 })
-	count := 0
-	for _, n := range order {
-		open, changed := changes[n]
-		if changed && open == nil {
-			continue
-		}
-		if !changed {
-			if err = z.Copy(existing[n]); err != nil {
-				z.Close()
-				return err
-			}
-			count++
-			continue
-		}
-		r, e := open()
-		if e != nil {
-			z.Close()
-			return e
-		}
-		h := &torrentzip.FileHeader{Name: n}
-		w, e := z.CreateHeader(h)
-		if e == nil {
-			var size int64
-			size, e = io.Copy(w, io.LimitReader(r, MaxMemberSize+1))
-			if e == nil && size > MaxMemberSize {
-				e = fmt.Errorf("oversized member: %s", n)
-			}
-		}
-		ce := r.Close()
-		if e == nil {
-			e = ce
-		}
-		if e != nil {
-			z.Close()
-			return e
-		}
-		count++
-	}
-	if err = z.Close(); err != nil {
+	count, err := renderPack(tmp, old, changes)
+	if err != nil {
 		return err
 	}
 	if err = packAttributes(tmp, before); err != nil {
@@ -458,4 +406,96 @@ func Chtimes(name string, atime, mtime time.Time) error {
 		return nil
 	}
 	return os.Chtimes(name, atime, mtime)
+}
+
+func renderPack(dst io.Writer, old *zip.ReadCloser, changes map[string]func() (io.ReadCloser, error)) (int, error) {
+	var err error
+	z := torrentzip.NewStreamWriter(dst)
+	existing := map[string]*zip.File{}
+	if old != nil {
+		for _, f := range old.File {
+			if !f.FileInfo().IsDir() {
+				f.Name = zipName(f)
+				existing[f.Name] = f
+			}
+		}
+	}
+	names := map[string]bool{}
+	for n := range existing {
+		names[n] = true
+	}
+	for n := range changes {
+		names[n] = true
+	}
+	order := make([]string, 0, len(names))
+	for n := range names {
+		order = append(order, n)
+	}
+	sort.Slice(order, func(i, j int) bool { return torrentzip.CompareNames(order[i], order[j]) < 0 })
+	count := 0
+	for _, n := range order {
+		open, changed := changes[n]
+		if changed && open == nil {
+			continue
+		}
+		if !changed {
+			if err = z.Copy(existing[n]); err != nil {
+				z.Close()
+				return 0, err
+			}
+			count++
+			continue
+		}
+		r, e := open()
+		if e != nil {
+			z.Close()
+			return 0, e
+		}
+		h := &torrentzip.FileHeader{Name: n}
+		w, e := z.CreateHeader(h)
+		if e == nil {
+			var size int64
+			size, e = io.Copy(w, io.LimitReader(r, MaxMemberSize+1))
+			if e == nil && size > MaxMemberSize {
+				e = fmt.Errorf("oversized member: %s", n)
+			}
+		}
+		ce := r.Close()
+		if e == nil {
+			e = ce
+		}
+		if e != nil {
+			z.Close()
+			return 0, e
+		}
+		count++
+	}
+	if err = z.Close(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// RenderMetadata uses the ordinary pack writer without a temporary file.
+// Keep all other members and replace both documents in one pass.
+func RenderMetadata(dir string, game, fp []byte) ([]byte, error) {
+	old, err := zip.OpenReader(filepath.Join(dir, "metadata.zip"))
+	if err != nil {
+		return nil, err
+	}
+	defer old.Close()
+	changes := map[string]func() (io.ReadCloser, error){}
+	for name, data := range map[string][]byte{"game.yaml": game, "fingerprints.yaml": fp} {
+		if data != nil {
+			changes[name] = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }
+		}
+	}
+	for _, member := range old.File {
+		if member.FileInfo().IsDir() {
+			return nil, fmt.Errorf("explicit directory in metadata.zip requires review")
+		}
+	}
+	var b bytes.Buffer
+	_, err = renderPack(&b, old, changes)
+	return b.Bytes(), err
 }

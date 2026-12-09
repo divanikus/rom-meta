@@ -68,6 +68,33 @@ func TestFetchVideoPlansRelativeTargets(t *testing.T) {
 	}
 }
 
+func TestVideoPlansUseReportedOwner(t *testing.T) {
+	root, view := makeEmuMoviesDataRoot(t), makeEmuMoviesDataRoot(t)
+	for _, format := range []string{"jsonl", "aria2"} {
+		plan := filepath.Join(root, "video."+format)
+		result, err := FetchVideo(VideoOptions{
+			DataRoot: root, CatalogRoot: view, FTPClient: newFakeFTP(), PlanPath: plan,
+			ReportRow: func(row map[string]string) error {
+				if !strings.HasPrefix(row["target"], "platforms/") {
+					t.Fatalf("unexpected path: %v", row)
+				}
+				row["target"] = "platforms/Console/Game/media/plus/" + filepath.Base(row["target"])
+				row["game"], row["edition"] = "Game", "plus"
+				return nil
+			},
+		})
+		if err != nil || result.PlanItemCount != 1 {
+			t.Fatalf("%s: %+v / %v", format, result, err)
+		}
+		raw, err := os.ReadFile(plan)
+		if err != nil || !bytes.Contains(raw, []byte("platforms/Console/Game/media/plus")) ||
+			(format == "jsonl" && (!bytes.Contains(raw, []byte(`"edition":"plus"`)) || !bytes.Contains(raw, []byte(`"game":"Game"`)))) ||
+			(format == "aria2" && !bytes.Contains(raw, []byte("\n  out=gameplay-video.usa.emumovies.mp4"))) {
+			t.Fatalf("%s: %s / %v", format, raw, err)
+		}
+	}
+}
+
 func TestFetchVideoPrefersHDWhenAvailable(t *testing.T) {
 	root := makeEmuMoviesDataRoot(t)
 	fake := newFakeFTP()

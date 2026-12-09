@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
 
@@ -21,6 +22,10 @@ func validateFingerprints(root, path string, game *yaml.Node, issues *[]Issue) {
 	}
 	doc, err := catalogyaml.Parse(raw)
 	if err != nil {
+		addIssue(root, issues, path, err.Error())
+		return
+	}
+	if err := catalogschema.RequireV1Node(doc.Root()); err != nil {
 		addIssue(root, issues, path, err.Error())
 		return
 	}

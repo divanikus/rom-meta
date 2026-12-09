@@ -2,6 +2,7 @@ package catalogfold
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -18,6 +20,8 @@ import (
 	"rommeta/internal/catalogedit"
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/catalogrules"
+	"rommeta/internal/catalogschema"
+	"rommeta/internal/catalogtxn"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/contentidentity"
 	"rommeta/internal/releasepolicy"
@@ -35,6 +39,7 @@ type Options struct {
 	Platform               string
 	Match                  string
 	Apply                  bool
+	History                bool
 	KeepBackup             bool // Retain originals after success only with explicit consent.
 	EditionsOnly           bool
 	ReviewPlan             string
@@ -101,6 +106,9 @@ type Result struct {
 
 // PlatformResult describes fold work for one platform.
 type PlatformResult struct {
+	HistoryCost         *MutationCost `json:"history_cost,omitempty"`
+	OperationID         string        `json:"operation_id,omitempty"`
+	TransactionID       string        `json:"transaction_id,omitempty"`
 	Platform            string
 	GameCount           int
 	IdentityCount       int
@@ -148,6 +156,9 @@ type Group struct {
 	ReviewRequired    string
 	ReviewAccepted    bool
 	FileChanges       []FileChange
+	DiscSetChanges    []string `json:",omitempty"`
+	discRefs          *discReferences
+	native            bool
 }
 
 // GameRef identifies one catalog game bundle.
@@ -169,6 +180,7 @@ type Evidence struct {
 }
 
 type catalogGame struct {
+	Native               bool
 	Document             *catalogyaml.Document
 	ContentKey           string
 	Content              []contentidentity.Profile
@@ -252,7 +264,8 @@ func Fold(options Options) (Result, error) {
 		return Result{}, err
 	}
 	result.PlatformCount = len(platforms)
-
+	operationID := catalogtxn.NewID()
+	historyPreview := options.History && !options.Apply && options.Review == nil && !options.planGroupsOnly
 	stopReview := false
 	for platformIndex, platform := range platforms {
 		if options.Context != nil {
@@ -268,7 +281,7 @@ func Fold(options Options) (Result, error) {
 		if reviewedGroups == nil && platform == "Arcade" && !options.skipMAME {
 			mame, err = prepareMAMEFold(root, options)
 			if err != nil {
-				return Result{}, err
+				return result, err
 			}
 			defer mame.close()
 		}
@@ -280,7 +293,7 @@ func Fold(options Options) (Result, error) {
 		} else {
 			games, err := readPlatformCatalog(root, platform, options.Progress, options.Context)
 			if err != nil {
-				return Result{}, err
+				return result, err
 			}
 			gameCount = len(games)
 			if mame != nil || options.skipMAME && platform == "Arcade" {
@@ -297,7 +310,7 @@ func Fold(options Options) (Result, error) {
 			if !options.EditionsOnly {
 				games, err = withPS3DiscFamilies(games)
 				if err != nil {
-					return Result{}, err
+					return result, err
 				}
 				games = withRegionalAliasEvidence(games)
 				games = withXboxSerialHints(games)
@@ -305,8 +318,8 @@ func Fold(options Options) (Result, error) {
 			groups = filterGroups(buildGroups(games, defaultRegionRules, platformRegionRules), result.Match)
 			options.Progress.Update("matching", gameCount, gameCount, fmt.Sprintf("%d candidate groups", len(groups)))
 		}
+		previewRefs := &discReferences{path: filepath.Join(root, "platforms", platform)}
 		platformResult := PlatformResult{Platform: platform, GameCount: gameCount}
-		result.GameCount += gameCount
 		platformResult.CandidateGroupCount = len(groups)
 		for index := range groups {
 			if options.Context != nil {
@@ -315,17 +328,18 @@ func Fold(options Options) (Result, error) {
 				}
 			}
 			group := &groups[index]
+			group.discRefs = previewRefs
 			if group.HoldReason != "" {
 				platformResult.HeldGroupCount++
 			} else if !options.planGroupsOnly {
 				options.Progress.Update("checking files", index+1, len(groups), platform+" / "+group.Keep.Folder)
 				changes, reason, err := planGroupFiles(root, *group)
 				if err != nil {
-					return Result{}, err
+					return result, err
 				}
 				group.FileChanges = changes
 				if reason == "" {
-					_, err := groupDocument(root, *group, rulesForPlatform(defaultRegionRules, platformRegionRules, platform))
+					_, err := groupDocument(root, group, rulesForPlatform(defaultRegionRules, platformRegionRules, platform))
 					if err != nil {
 						reason = err.Error()
 						if fields, ok := err.(*fieldConflicts); ok {
@@ -348,15 +362,31 @@ func Fold(options Options) (Result, error) {
 		}
 		mutationRoot := root
 		var transaction *platformTransaction
+		var started time.Time
 		startTransaction := func() error {
 			if transaction != nil {
 				return nil
 			}
-			transaction, err = beginPlatformTransaction(root, platform)
+			if historyPreview {
+				started = time.Now()
+			}
+			scope := cardScope{}
+			for _, g := range groups {
+				if g.HoldReason == "" || options.Review != nil {
+					scope.group(g)
+				}
+			}
+			scope.arcade(mame, nil)
+			transaction, err = scopedFold(options.Context, root, platform, "cli", operationID, !historyPreview, options.KeepBackup, scope)
 			if err != nil {
 				return err
 			}
+			transaction.history = options.History
 			mutationRoot = transaction.root
+			stagedRefs := &discReferences{path: filepath.Join(mutationRoot, "platforms", platform)}
+			for i := range groups {
+				groups[i].discRefs = stagedRefs
+			}
 			if reviewedGroups != nil {
 				if err := verifyReviewedPlatform(mutationRoot, platform, reviewPlan); err != nil {
 					return err
@@ -371,9 +401,9 @@ func Fold(options Options) (Result, error) {
 				transaction.abort()
 			}
 		}()
-		if options.Apply && platformResult.HeldGroupCount+platformResult.ReviewRequiredCount < len(groups) {
+		if (options.Apply || historyPreview) && platformResult.HeldGroupCount+platformResult.ReviewRequiredCount < len(groups) {
 			if err := startTransaction(); err != nil {
-				return Result{}, err
+				return result, err
 			}
 		}
 
@@ -382,7 +412,7 @@ func Fold(options Options) (Result, error) {
 			for index := range groups {
 				decision, err := options.Review(ReviewPrompt{Index: index + 1, Total: len(groups), Group: groups[index]})
 				if err != nil {
-					return Result{}, err
+					return result, err
 				}
 				if decision == ReviewQuit {
 					platformResult.ReviewStopped = true
@@ -395,13 +425,13 @@ func Fold(options Options) (Result, error) {
 				case ReviewApply:
 					if groups[index].HoldReason == "" {
 						if err := startTransaction(); err != nil {
-							return Result{}, err
+							return result, err
 						}
 					}
 					groups[index].ReviewAccepted = true
 					options.Progress.Update("applying", index+1, len(groups), groups[index].Platform+" / "+groups[index].Keep.Folder)
 					if err := applyGroup(mutationRoot, &groups[index], rulesForPlatform(defaultRegionRules, platformRegionRules, groups[index].Platform)); err != nil {
-						return Result{}, err
+						return result, err
 					}
 					if groups[index].Skipped {
 						platformResult.SkippedGroupCount++
@@ -411,23 +441,39 @@ func Fold(options Options) (Result, error) {
 					}
 				case ReviewIgnoreEvidence:
 					if err := startTransaction(); err != nil {
-						return Result{}, err
+						return result, err
 					}
 					options.Progress.Update("writing ignore", index+1, len(groups), groups[index].Platform+" / "+groups[index].Keep.Folder)
 					if err := ignoreGroupEvidence(mutationRoot, &groups[index]); err != nil {
-						return Result{}, err
+						return result, err
 					}
-					platformResult.IgnoredGroupCount++
-					platformResult.IgnoredFileCount += groups[index].IgnoreFileCount
+					if groups[index].Skipped {
+						platformResult.SkippedGroupCount++
+					} else {
+						platformResult.IgnoredGroupCount++
+						platformResult.IgnoredFileCount += groups[index].IgnoreFileCount
+					}
 				default:
 					platformResult.ReviewSkippedCount++
+				}
+			}
+		case historyPreview && transaction != nil:
+			// Run the real merge on the isolated tree. Keep the candidate
+			// report free of applied/skipped flags and transferred file counts.
+			for index, candidate := range groups {
+				options.Progress.Update("estimating history", index+1, len(groups), platform+" / "+candidate.Keep.Folder)
+				if err := applyGroup(mutationRoot, &candidate, rulesForPlatform(defaultRegionRules, platformRegionRules, platform)); err != nil {
+					return result, err
+				}
+				if candidate.Applied {
+					transaction.describeFold(candidate)
 				}
 			}
 		case options.Apply:
 			for index := range groups {
 				options.Progress.Update("applying", index+1, len(groups), groups[index].Platform+" / "+groups[index].Keep.Folder)
 				if err := applyGroup(mutationRoot, &groups[index], rulesForPlatform(defaultRegionRules, platformRegionRules, groups[index].Platform)); err != nil {
-					return Result{}, err
+					return result, err
 				}
 				if groups[index].Skipped {
 					platformResult.SkippedGroupCount++
@@ -437,24 +483,57 @@ func Fold(options Options) (Result, error) {
 				}
 			}
 		}
-		if transaction != nil && (platformResult.AppliedGroupCount > 0 || platformResult.IgnoredGroupCount > 0) {
+		var publishErr error
+		recordMAME := (options.Apply || historyPreview) && options.History && options.Review == nil && mame != nil && len(mame.report.Groups) > 0 && len(mame.report.Conflicts) == 0
+		if recordMAME {
+			if err := startTransaction(); err != nil {
+				return result, err
+			}
+			if err := transaction.stageMAME(mame, nil); err != nil {
+				return result, err
+			}
+		}
+		if historyPreview && transaction != nil {
+			cost, err := transaction.estimate(started)
+			if err != nil {
+				return result, err
+			}
+			platformResult.HistoryCost = &cost
+		} else if transaction != nil && (recordMAME || platformResult.AppliedGroupCount > 0 || platformResult.IgnoredGroupCount > 0) {
 			options.Progress.Update("committing", 1, 1, platform)
 			if reviewedGroups != nil {
 				if err := verifyReviewedPlatform(root, platform, reviewPlan); err != nil {
-					return Result{}, err
+					return result, err
 				}
 			}
-			if err := transaction.commit(options.KeepBackup); err != nil {
-				return Result{}, err
+			for _, g := range groups {
+				if g.Applied || g.Ignored {
+					transaction.describeFold(g)
+				}
+			}
+			publishErr = transaction.commit(options.KeepBackup)
+			if transaction.published {
+				platformResult.OperationID, platformResult.TransactionID = operationID, transaction.changes.ID
+			}
+			if publishErr != nil && !transaction.published {
+				return result, publishErr
 			}
 			if transaction.backupPath != "" {
 				platformResult.Backups = append(platformResult.Backups, transaction.backupPath)
 			}
 		}
-		if err := mame.finish(root, options, &platformResult, &groups); err != nil {
-			return Result{}, err
+		// With recording, native groups already published inside the same unit.
+		if recordMAME && transaction.published {
+			mame.recorded = true
+			publishErr = errors.Join(publishErr, mame.finish(root, options, &platformResult, &groups))
+		} else if publishErr == nil {
+			publishErr = mame.finish(root, options, &platformResult, &groups)
+		}
+		if publishErr != nil && (transaction == nil || !transaction.published) {
+			return result, publishErr
 		}
 
+		result.GameCount += platformResult.GameCount
 		result.IdentityCount += platformResult.IdentityCount
 		result.CandidateGroupCount += platformResult.CandidateGroupCount
 		result.MergedGameCount += platformResult.MergedGameCount
@@ -471,10 +550,21 @@ func Fold(options Options) (Result, error) {
 		result.HeldGroupCount += platformResult.HeldGroupCount
 		result.ReviewRequiredCount += platformResult.ReviewRequiredCount
 		result.ReviewSkippedCount += platformResult.ReviewSkippedCount
+		for i := range groups {
+			groups[i].discRefs = nil
+		}
 		result.Groups = append(result.Groups, groups...)
 		result.PlatformResults = append(result.PlatformResults, platformResult)
 		if options.OnPlatformResult != nil {
 			options.OnPlatformResult(platformResult)
+		}
+		if publishErr != nil {
+			return result, publishErr
+		}
+		// Release this platform's inventory and any skipped stage before the next one.
+		if transaction != nil {
+			transaction.abort()
+			transaction = nil
 		}
 		if stopReview {
 			break
@@ -483,72 +573,16 @@ func Fold(options Options) (Result, error) {
 	return result, nil
 }
 
-type platformTransaction struct {
-	root         string
-	originalPath string
-	stageRoot    string
-	stagePath    string
-	backupPath   string
-}
-
-func beginPlatformTransaction(root, platform string) (*platformTransaction, error) {
-	originalPath := filepath.Join(root, "platforms", platform)
-	runtimePath := filepath.Join(root, ".rommeta")
-	if err := catalogfs.MkdirAll(runtimePath, 0o755); err != nil {
-		return nil, err
-	}
-	stageRoot, err := os.MkdirTemp(runtimePath, "fold-")
-	if err != nil {
-		return nil, err
-	}
-	transaction := &platformTransaction{
-		root:         stageRoot,
-		originalPath: originalPath,
-		stageRoot:    stageRoot,
-		stagePath:    filepath.Join(stageRoot, "platforms", platform),
-	}
-	if err := clonePlatformForFold(originalPath, transaction.stagePath); err != nil {
-		transaction.abort()
-		return nil, err
-	}
-	return transaction, nil
-}
-
-func (transaction *platformTransaction) commit(keepBackup bool) error {
-	backupPath, err := reserveFoldBackupPath(transaction.originalPath)
-	if err != nil {
-		return err
-	}
-	if err := renameFoldDirectory(transaction.originalPath, backupPath); err != nil {
-		return err
-	}
-	if err := renameFoldDirectory(transaction.stagePath, transaction.originalPath); err != nil {
-		if rollbackErr := renameFoldDirectory(backupPath, transaction.originalPath); rollbackErr != nil {
-			return fmt.Errorf("activate folded platform: %v; restore original from %s: %w", err, backupPath, rollbackErr)
-		}
-		return err
-	}
-	transaction.backupPath = backupPath
-	if !keepBackup {
-		if err := catalogfs.RemoveAll(backupPath); err != nil {
-			return fmt.Errorf("platform applied; could not remove temporary original at %s: %w", backupPath, err)
-		}
-		transaction.backupPath = ""
-	}
-	return nil
-}
-
-func (transaction *platformTransaction) abort() {
-	if transaction == nil {
-		return
-	}
-	_ = catalogfs.RemoveAll(transaction.stageRoot)
-}
-
-func clonePlatformForFold(source, target string) error {
+func clonePlatformForFoldContext(ctx context.Context, source, target string) error {
 	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if path == source && !entry.IsDir() {
+			return fmt.Errorf("expected platform directory: %s", path)
 		}
 		relative, err := filepath.Rel(source, path)
 		if err != nil {
@@ -556,7 +590,16 @@ func clonePlatformForFold(source, target string) error {
 		}
 		destination := filepath.Join(target, relative)
 		if entry.IsDir() {
-			return catalogfs.MkdirAll(destination, 0o755)
+			// Avoid reporting permission changes on untouched directories (including
+			// the root) when the live tree has a different mode from the process umask.
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if err = catalogfs.MkdirAll(destination, info.Mode().Perm()); err != nil {
+				return err
+			}
+			return os.Chmod(destination, info.Mode().Perm())
 		}
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("cannot stage non-regular catalog file: %s", path)
@@ -564,7 +607,14 @@ func clonePlatformForFold(source, target string) error {
 		if err := catalogfs.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 			return err
 		}
-		if filepath.Base(path) != "game.yaml" && filepath.Base(path) != "fingerprints.yaml" {
+		// Mutable metadata must never share an inode with the live platform.
+		// Media and sidecars are only linked, unlinked or replaced as whole
+		// files (catalogfs writes packed members through a new archive).
+		// Filesystems without hard links fall back to an exclusive copy.
+		switch strings.ToLower(entry.Name()) {
+		case "game.yaml", "fingerprints.yaml", "metadata.zip", "_index.sqlite", "_platform.yaml", "_catalog.yaml", "catalog-storage.yaml":
+			return copyFoldFile(path, destination)
+		default:
 			if err := catalogfs.Link(path, destination); err == nil {
 				return nil
 			}
@@ -583,11 +633,19 @@ func copyFoldFile(source, target string) error {
 	if err != nil {
 		return err
 	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot copy non-regular catalog file: %s", source)
+	}
 	output, err := catalogfs.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
 	if err != nil {
 		return err
 	}
 	_, copyErr := io.Copy(output, input)
+	if copyErr == nil && strings.EqualFold(filepath.Base(source), "metadata.zip") {
+		copyErr = catalogfs.PreservePackAttributes(output.File, info)
+	} else if copyErr == nil && output.File != nil {
+		copyErr = output.File.Chmod(info.Mode().Perm())
+	}
 	closeErr := output.Close()
 	if copyErr != nil {
 		return copyErr
@@ -645,7 +703,7 @@ func readPlatformCatalog(root, platform string, progress taskprogress.Func, ctx 
 	}
 	var folders []string
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") || catalogrules.IsIgnoredGameFolder(entry.Name()) {
+		if !catalogfs.IsCardDir(platformPath, entry) || catalogrules.IsIgnoredGameFolder(entry.Name()) {
 			continue
 		}
 		folders = append(folders, entry.Name())
@@ -1276,22 +1334,44 @@ func applyGroup(root string, group *Group, regions regionRules) error {
 	}
 	group.FileChanges = changes
 
-	merged, err := renderGroupDocument(games, regions, *group)
+	native, err := nativeGroup(games)
 	if err != nil {
 		return err
 	}
-	mergedDoc, err := catalogyaml.Parse(merged)
+	var merged, fp []byte
+	if native {
+		merged, fp, err = mergeNative(games, *group)
+	} else {
+		merged, err = renderGroupDocument(games, regions, *group)
+		fp = []byte(renderMergedFingerprints(games))
+	}
+	if err == nil && !native {
+		merged, err = preserveDiscReferences(merged, games, group)
+	}
+	if hold, ok := err.(*discReferenceHold); ok {
+		group.Skipped, group.SkipReason = true, hold.Error()
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if _, err := catalogyaml.Variants(mergedDoc.Root()); err != nil {
-		return err
+	if !native {
+		mergedDoc, err := catalogyaml.Parse(merged)
+		if err != nil {
+			return err
+		}
+		if _, err := catalogyaml.Variants(mergedDoc.Root()); err != nil {
+			return err
+		}
 	}
+	group.native = native
 	if err := catalogfs.WriteFile(filepath.Join(keepPath, "game.yaml"), merged, 0o644); err != nil {
 		return err
 	}
-	if err := catalogfs.WriteFile(filepath.Join(keepPath, "fingerprints.yaml"), []byte(renderMergedFingerprints(games)), 0o644); err != nil {
-		return err
+	if fp != nil {
+		if err := catalogfs.WriteFile(filepath.Join(keepPath, "fingerprints.yaml"), fp, 0644); err != nil {
+			return err
+		}
 	}
 	if err := applyFileChanges(platformPath, keepPath, changes); err != nil {
 		return err
@@ -1345,6 +1425,13 @@ func ignoreGroupEvidence(root string, group *Group) error {
 		if err != nil {
 			return err
 		}
+		version, err := catalogschema.Version(contents)
+		if err != nil {
+			return err
+		}
+		if version == 2 {
+			group.native = true
+		}
 		updated, changed := upsertFoldIgnoredEvidence(string(contents), tokens)
 		if !changed {
 			continue
@@ -1353,6 +1440,11 @@ func ignoreGroupEvidence(root string, group *Group) error {
 			return err
 		}
 		group.IgnoreFileCount++
+	}
+	if group.IgnoreFileCount == 0 {
+		group.Skipped = true
+		group.SkipReason = "evidence already ignored"
+		return nil
 	}
 	group.Ignored = true
 	return nil

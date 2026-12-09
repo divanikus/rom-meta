@@ -2,6 +2,7 @@ package catalogfold
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -10,9 +11,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
+	"rommeta/internal/catalogtxn"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/releasepolicy"
 	"rommeta/internal/taskprogress"
@@ -40,10 +44,18 @@ type SplitSourceRoute struct {
 	Folder     string `json:"folder"`
 }
 type SplitPart struct {
-	Folder     string   `json:"folder"`
-	Title      string   `json:"title"`
-	ContentKey string   `json:"content_key"`
-	Releases   []string `json:"releases"`
+	Folder     string         `json:"folder"`
+	Title      string         `json:"title"`
+	ContentKey string         `json:"content_key"`
+	Releases   []string       `json:"releases,omitempty"`
+	Editions   []string       `json:"editions,omitempty"`
+	Targets    []SplitRelease `json:"targets,omitempty"`
+	Variants   []string       `json:"variants,omitempty"`
+	Discs      []string       `json:"discs,omitempty"`
+}
+type SplitRelease struct {
+	Edition string `json:"edition"`
+	Release string `json:"release"`
 }
 type SplitFile struct {
 	Path    string        `json:"path"`
@@ -58,24 +70,29 @@ type SplitTarget struct {
 	Path   string `json:"path"`
 }
 type SplitOptions struct {
+	Context              context.Context
 	DataRoot, ReviewPlan string
 	Apply                bool
 	KeepBackup           bool
+	History              bool
 	RegionPriority       []string
 	RegionGroups         map[string][]string
 	Progress             taskprogress.Func
 }
 type SplitResult struct {
-	Platform     string `json:"platform"`
-	Groups       int    `json:"groups"`
-	NewCards     int    `json:"new_cards"`
-	Releases     int    `json:"releases"`
-	Fingerprints int    `json:"fingerprints"`
-	Files        int    `json:"files"`
-	LinkedFiles  int    `json:"linked_files"`
-	CopiedFiles  int    `json:"copied_files"`
-	Backup       string `json:"backup,omitempty"`
-	Apply        bool   `json:"apply"`
+	HistoryCost   *MutationCost `json:"history_cost,omitempty"`
+	OperationID   string        `json:"operation_id,omitempty"`
+	TransactionID string        `json:"transaction_id,omitempty"`
+	Platform      string        `json:"platform"`
+	Groups        int           `json:"groups"`
+	NewCards      int           `json:"new_cards"`
+	Releases      int           `json:"releases"`
+	Fingerprints  int           `json:"fingerprints"`
+	Files         int           `json:"files"`
+	LinkedFiles   int           `json:"linked_files"`
+	CopiedFiles   int           `json:"copied_files"`
+	Backup        string        `json:"backup,omitempty"`
+	Apply         bool          `json:"apply"`
 }
 
 func Split(options SplitOptions) (SplitResult, error) {
@@ -111,6 +128,7 @@ func Split(options SplitOptions) (SplitResult, error) {
 		reserved[strings.ToLower(entry.Name())] = true
 	}
 	seen := map[string]bool{}
+	native := false
 	for i, group := range plan.Groups {
 		options.Progress.Update("checking split plan", i+1, len(plan.Groups), group.Folder)
 		if !reviewComponent(group.Folder) || seen[strings.ToLower(group.Folder)] || strings.TrimSpace(group.Reason) == "" || len(group.Parts) < 2 {
@@ -121,7 +139,7 @@ func Split(options SplitOptions) (SplitResult, error) {
 		keys := map[string]bool{}
 		for _, part := range group.Parts {
 			key := strings.ToLower(part.Folder)
-			if !reviewComponent(part.Folder) || strings.TrimSpace(part.Title) == "" || strings.TrimSpace(part.ContentKey) == "" || keys[part.ContentKey] || len(part.Releases) == 0 {
+			if !reviewComponent(part.Folder) || strings.TrimSpace(part.Title) == "" || strings.TrimSpace(part.ContentKey) == "" || keys[part.ContentKey] || len(part.Releases)+len(part.Editions)+len(part.Targets) == 0 {
 				return result, fmt.Errorf("invalid split part in %q", group.Folder)
 			}
 			keys[part.ContentKey] = true
@@ -139,27 +157,51 @@ func Split(options SplitOptions) (SplitResult, error) {
 		if err != nil {
 			return result, fmt.Errorf("%s: %w", group.Folder, err)
 		}
+		g, err := catalogfs.ReadFile(filepath.Join(root, "platforms", plan.Platform, group.Folder, "game.yaml"))
+		if err != nil {
+			return result, err
+		}
+		version, err := catalogschema.Version(g)
+		if err != nil {
+			return result, err
+		}
+		native = native || version == 2
 		result.Releases += releases
 		result.Fingerprints += fps
 		result.Files += len(group.Files)
 		result.NewCards += len(group.Parts) - 1
 	}
-	if !options.Apply {
+	if !options.Apply && !options.History && !native {
 		return result, nil
 	}
-	tx, err := beginPlatformTransaction(root, plan.Platform)
+	started := time.Now()
+	var tx *platformTransaction
+	stats := &result
+	scope := cardScope{}
+	for _, g := range plan.Groups {
+		scope[g.Folder] = true
+	}
+	tx, err = scopedFold(options.Context, root, plan.Platform, "cli", catalogtxn.NewID(), options.Apply, options.KeepBackup, scope)
+	if !options.Apply {
+		stats = &SplitResult{} // Preview links and copies never reach the catalog.
+	}
 	if err != nil {
 		return result, err
 	}
 	defer tx.abort()
+	tx.history = options.History
+	if native {
+		tx.changes.CatalogSchema = 2
+	}
 	for i, group := range plan.Groups {
 		options.Progress.Update("splitting cards", i+1, len(plan.Groups), group.Folder)
 		if _, _, err = checkSplitGroup(tx.root, plan.Platform, group, options); err != nil {
 			return result, err
 		}
-		if err = applySplitGroup(tx.root, plan.Platform, group, options, &result); err != nil {
+		if err = applySplitGroup(tx.root, plan.Platform, group, options, stats); err != nil {
 			return result, err
 		}
+		tx.describeSplit(group)
 	}
 	// Detect changed inputs after the potentially long platform clone too.
 	for _, group := range plan.Groups {
@@ -167,12 +209,23 @@ func Split(options SplitOptions) (SplitResult, error) {
 			return result, err
 		}
 	}
-	options.Progress.Update("committing split", 1, 1, plan.Platform)
-	if err = tx.commit(options.KeepBackup); err != nil {
-		return result, err
+	if !options.Apply {
+		cost, err := tx.estimate(started)
+		if err != nil {
+			return result, err
+		}
+		if options.History {
+			result.HistoryCost = &cost
+		}
+		return result, nil
 	}
-	result.Backup = tx.backupPath
-	return result, nil
+	options.Progress.Update("committing split", 1, 1, plan.Platform)
+	err = tx.commit(options.KeepBackup)
+	if tx.published {
+		result.OperationID, result.TransactionID = tx.changes.ParentID, tx.changes.ID
+		result.Backup = tx.backupPath
+	}
+	return result, err
 }
 
 func checkSplitGroup(root, platform string, group SplitGroup, options SplitOptions) (int, int, error) {
@@ -185,7 +238,7 @@ func checkSplitGroup(root, platform string, group SplitGroup, options SplitOptio
 		return 0, 0, err
 	}
 	fp, err := catalogfs.ReadFile(filepath.Join(path, "fingerprints.yaml"))
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return 0, 0, err
 	}
 	_, releases, fps, err := renderSplitDocuments(game, fp, group, options)
@@ -286,6 +339,18 @@ func splitFileHash(path string) (string, error) {
 type splitDocument struct{ game, fp []byte }
 
 func renderSplitDocuments(gameBytes, fpBytes []byte, group SplitGroup, options SplitOptions) (map[string]splitDocument, int, int, error) {
+	version, err := catalogschema.Version(gameBytes)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if version == 2 {
+		return renderNativeSplit(gameBytes, fpBytes, group, options)
+	}
+	for _, part := range group.Parts {
+		if len(part.Editions)+len(part.Targets)+len(part.Variants)+len(part.Discs) > 0 {
+			return nil, 0, 0, fmt.Errorf("native split selectors require schema 2")
+		}
+	}
 	game, err := catalogyaml.Parse(gameBytes)
 	if err != nil {
 		return nil, 0, 0, err
@@ -484,7 +549,7 @@ func applySplitGroup(root, platform string, group SplitGroup, options SplitOptio
 		return err
 	}
 	f, err := catalogfs.ReadFile(filepath.Join(source, "fingerprints.yaml"))
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	documents, _, _, err := renderSplitDocuments(g, f, group, options)
@@ -550,6 +615,9 @@ func applySplitGroup(root, platform string, group SplitGroup, options SplitOptio
 		}
 		if err = catalogfs.WriteFile(filepath.Join(path, "game.yaml"), doc.game, 0644); err != nil {
 			return err
+		}
+		if doc.fp == nil {
+			continue
 		}
 		if err = catalogfs.WriteFile(filepath.Join(path, "fingerprints.yaml"), doc.fp, 0644); err != nil {
 			return err

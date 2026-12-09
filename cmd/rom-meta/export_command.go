@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"strings"
 
+	"rommeta/internal/catalogaccess"
 	"rommeta/internal/exportclient"
 	"rommeta/internal/exporter"
 )
@@ -58,6 +59,13 @@ func runExport(args []string) error {
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected positional export arguments")
+	}
+	if api == "" && packageRoot == "" {
+		release, err := catalogaccess.Read(options.DataRoot)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	if listProfiles || listDestinations {
 		if listProfiles && listDestinations {

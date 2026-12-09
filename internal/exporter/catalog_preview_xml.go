@@ -14,6 +14,9 @@ type CatalogPreviewXML struct {
 }
 
 func RenderCatalogPreviewXML(preview CatalogPreview, profile Profile, target, platform, folder string) (CatalogPreviewXML, error) {
+	if preview.AddonFor != "" {
+		return CatalogPreviewXML{}, fmt.Errorf("add-on is inventory only")
+	}
 	if preview.record.Fields == nil {
 		return CatalogPreviewXML{}, fmt.Errorf("catalog selection required")
 	}

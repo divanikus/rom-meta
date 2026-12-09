@@ -27,7 +27,7 @@ func TestCompleteNameSeparatesRomanCompilationFromSequel(t *testing.T) {
 		}
 		for _, name := range names {
 			disc := Record{ROM: name + ".chd", Status: "unmatched"}
-			if err := resolver.bindDiscName(&disc); err != nil || disc.Status != "matched" || disc.MetadataRelease != name {
+			if err := resolver.bindDiscName(&disc, true); err != nil || disc.Status != "matched" || disc.MetadataRelease != name {
 				t.Fatalf("CHD %s: %#v %v", name, disc, err)
 			}
 			input := ObservedInput{ROM: name + ".rvz", Outer: FileDigest{Size: 1}, Catalog: &CatalogObservation{Kind: "name-stat-v1", Files: []CatalogFile{{Name: name + ".rvz", Size: 1, MtimeNS: 1}}}}
@@ -41,7 +41,7 @@ func TestCompleteNameSeparatesRomanCompilationFromSequel(t *testing.T) {
 			}
 		}
 		ambiguous := Record{ROM: "YsIII(Japan).chd", Status: "unmatched"}
-		if err := resolver.bindDiscName(&ambiguous); err != nil || ambiguous.Status != "ambiguous" {
+		if err := resolver.bindDiscName(&ambiguous, true); err != nil || ambiguous.Status != "ambiguous" {
 			t.Fatalf("compact collision guessed: %#v %v", ambiguous, err)
 		}
 	}

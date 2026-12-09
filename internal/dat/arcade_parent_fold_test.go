@@ -129,7 +129,7 @@ func TestArcadeParentFoldImportPreservesSetsAndBindings(t *testing.T) {
 		"mess.ini":     ";; MESS.ini 0.289\n[ROOT_FOLDER]\nhome\n",
 		"category.ini": ";; CATEGORY.ini 0.289\n[Puzzle / Misc.]\n" + names.String() + "[Computer / Home]\nhome\n",
 	})
-	options := ArcadeOptions{ImportOptions: ImportOptions{DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true}
+	options := ArcadeOptions{ImportOptions: ImportOptions{Schema: 1, DataRoot: root, Apply: true}, ClassificationPath: classes, Fold: true}
 	r, err := ImportArcade(input, options)
 	if err != nil {
 		t.Fatal(err)

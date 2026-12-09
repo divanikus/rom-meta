@@ -13,6 +13,8 @@ import (
 
 	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogmodel"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/taskprogress"
 )
@@ -88,12 +90,16 @@ func RenameFolders(options RenameFoldersOptions) (RenameFoldersResult, error) {
 	if err := checkPath(platformPath); err != nil {
 		return result, err
 	}
-	existing, err := readExisting(platformPath, options.Progress)
+	version, err := catalogschema.DetectPlatformVersion(platformPath)
+	if err != nil {
+		return result, err
+	}
+	existing, err := readExisting(platformPath, version, options.Progress)
 	if err != nil {
 		return result, err
 	}
 	var games []Game
-	for id, item := range existing {
+	for id, item := range existing.games {
 		title := catalogyaml.Scalar(catalogyaml.Value(item.document.Root(), "title"))
 		if strings.TrimSpace(title) == "" {
 			return result, fmt.Errorf("missing title in %s", item.path)
@@ -107,7 +113,7 @@ func RenameFolders(options RenameFoldersOptions) (RenameFoldersResult, error) {
 		return result, err
 	}
 	for _, game := range games {
-		item := existing[game.ID]
+		item := existing.games[game.ID]
 		from := filepath.Base(filepath.Dir(item.path))
 		to := names[game.ID]
 		if strings.EqualFold(from, to) {
@@ -115,7 +121,7 @@ func RenameFolders(options RenameFoldersOptions) (RenameFoldersResult, error) {
 			continue
 		}
 		var provenance origin
-		if err := catalogyaml.Value(item.document.Root(), "scummvm").Decode(&provenance); err != nil {
+		if err := item.origins[0].Decode(&provenance); err != nil {
 			return result, err
 		}
 		if provenance.ListTitle == "" || from != qualifiedFolder(provenance.ListTitle, game.ID) {
@@ -127,6 +133,9 @@ func RenameFolders(options RenameFoldersOptions) (RenameFoldersResult, error) {
 			return result, err
 		}
 		result.Changes = append(result.Changes, change)
+	}
+	if err := validateNativeRenames(existing.native, result.Changes); err != nil {
+		return result, err
 	}
 	if !options.Apply || len(result.Changes) == 0 {
 		return result, nil
@@ -156,7 +165,7 @@ func RenameFolders(options RenameFoldersOptions) (RenameFoldersResult, error) {
 		if err := checkFolderRename(platformPath, change); err != nil {
 			return result, err
 		}
-		item := existing[change.ID]
+		item := existing.games[change.ID]
 		current, err := catalogfs.ReadFile(item.path)
 		if err != nil || !bytes.Equal(current, item.contents) {
 			return result, fmt.Errorf("ScummVM card changed before rename: %s; stop other writers and repeat", item.path)
@@ -171,6 +180,28 @@ func RenameFolders(options RenameFoldersOptions) (RenameFoldersResult, error) {
 		result.Renamed++
 	}
 	return result, errors.Join(failures...)
+}
+
+func validateNativeRenames(cards []*catalogmodel.Card, changes []FolderRename) error {
+	if len(cards) == 0 || len(changes) == 0 {
+		return nil
+	}
+	destinations := map[string]string{}
+	for _, change := range changes {
+		destinations[change.From] = change.To
+	}
+	for _, card := range cards {
+		if ref := card.Game.AddonFor; ref != nil && destinations[ref.Card] != "" {
+			return fmt.Errorf("cannot rename ScummVM folder %q while add-on %q references it", ref.Card, card.Folder)
+		}
+		if to := destinations[card.Folder]; to != "" {
+			card.Folder = to
+		}
+	}
+	if err := catalogmodel.Validate(cards); err != nil {
+		return fmt.Errorf("ScummVM folder rename would invalidate the platform: %w", err)
+	}
+	return nil
 }
 
 func checkFolderRename(root string, change FolderRename) error {

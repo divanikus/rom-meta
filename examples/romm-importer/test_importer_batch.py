@@ -27,7 +27,7 @@ def inspect_raw(runtime, system, names):
 
 class Catalog(FakeAPI):
     def capabilities(self):
-        return {"schema_version": 1, "mode": "catalog", "platforms": [
+        return {"schema_version": 1, "mode": "catalog", "provider_ownership": 1, "platforms": [
             {"platform": "Sega - Game Gear", "system": "gamegear", "supported": True},
             {"platform": "Sega - Master System - Mark III", "system": "mastersystem", "supported": True},
             {"platform": "Sony - PlayStation 2", "system": "ps2", "supported": False, "reason": "disc proof not supported"}]}

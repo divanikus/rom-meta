@@ -73,5 +73,5 @@ func appendVideoSourceMatches(path, body string) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.WriteFile(path, updated, 0o644)
+	return atomicfile.WriteV1CardFile(path, updated, 0o644)
 }

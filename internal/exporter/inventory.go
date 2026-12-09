@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"rommeta/internal/catalogfs"
+	cm "rommeta/internal/catalogmodel"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/medianames"
 	"sort"
@@ -45,6 +46,9 @@ func InventoryMedia(root string, records []Record) ([]CatalogAsset, error) {
 	assets := []CatalogAsset{}
 	for _, record := range records {
 		game := record.Game
+		if game == "" {
+			continue
+		}
 		if seen[game] {
 			continue
 		}
@@ -63,6 +67,25 @@ func InventoryMedia(root string, records []Record) ([]CatalogAsset, error) {
 		tree, e := catalogyaml.Parse(content)
 		if e != nil {
 			return nil, e
+		}
+		exact := map[string]map[string]bool{}
+		if catalogyaml.Value(tree.Root(), "addon_for") != nil {
+			continue
+		}
+		if field(tree.Root(), "schema_version") == "2" {
+			c, err := cm.Decode(filepath.Base(gameRoot), content, nil)
+			if err != nil {
+				return nil, err
+			}
+			doc.Releases = map[string]any{}
+			for _, selected := range records {
+				if selected.Game == game {
+					addSelectedMedia(exact, c, selected)
+					for k := range c.Game.MediaOwners(selected.Edition, selected.Variant) {
+						doc.Releases[k] = true
+					}
+				}
+			}
 		}
 		activeGamelistMedia, e := catalogyaml.GamelistMediaReferences(tree.Root())
 		if e != nil {
@@ -89,11 +112,17 @@ func InventoryMedia(root string, records []Record) ([]CatalogAsset, error) {
 					if e != nil {
 						return e
 					}
-					if _, ok := doc.Releases[rel]; !ok {
+					if _, ok := doc.Releases[rel]; !ok && exact[rel] == nil {
 						return fs.SkipDir
 					}
 				}
 				return nil
+			}
+			if parent := filepath.Dir(name); len(exact) > 0 && parent != mediaRoot {
+				owner := filepath.Base(parent)
+				if _, ok := doc.Releases[owner]; !ok && !exact[owner][d.Name()] {
+					return nil
+				}
 			}
 			info, e := d.Info()
 			if e != nil {
@@ -146,4 +175,77 @@ func InventoryMedia(root string, records []Record) ([]CatalogAsset, error) {
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Path < assets[j].Path })
 
 	return assets, nil
+}
+
+// An exported disc or migrated display default can supply an individual file
+// without making its entire directory part of the selected card inventory.
+func addSelectedMedia(exact map[string]map[string]bool, c *cm.Card, r Record) {
+	if len(r.Media) == 0 || r.Variant == "" && len(c.Game.Discs) == 0 {
+		return
+	}
+	basis := r.MetadataRelease
+	var discs, donors, defaultDiscs map[string]string
+	var key string
+	if r.Variant != "" {
+		base, err := c.Game.VariantBase(r.Variant)
+		if err != nil || r.Edition != base.Edition || r.Release != "" || basis != base.Release {
+			return
+		}
+		discs = variantDiscOwners(c, r.Variant, base)
+		if ed, k, ok := variantDisplayDefault(c, r.Variant, base); ok {
+			key = k
+			donors = c.Game.MediaOwners(ed, "")
+			defaultDiscs = c.Game.DiscMediaOwners(ed, k, "")
+		}
+	} else {
+		if r.Release != "" {
+			if basis != "" && basis != r.Release {
+				return
+			}
+			basis = r.Release
+		}
+		discs = c.Game.DiscMediaOwners(r.Edition, basis, "")
+	}
+	for role, m := range r.Media {
+		rel, ok := strings.CutPrefix(m.SourcePath, r.Game+"/media/")
+		if !ok || !safeMediaRelative(rel) || strings.Count(rel, "/") != 1 || m.FromVariant != "" {
+			continue
+		}
+		dir, file, _ := strings.Cut(rel, "/")
+		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(file), "."))
+		if ext == "jpeg" {
+			ext = "jpg"
+		}
+		if _, ok := roles[role]; !ok || !supportedMediaFormat(role, ext) {
+			continue
+		}
+		if discs[dir] != "" {
+			if m.FromRelease != "" && m.FromRelease != basis {
+				continue
+			}
+			switch {
+			case r.Variant != "" && basis == "" && m.Selection == "game":
+			case r.Variant != "" && basis != "" && (m.Selection == "base" || m.Selection == "override"):
+			case r.Variant == "" && r.Release == "" && m.Selection == "game":
+			case r.Variant == "" && r.Release != "" && (m.Selection == "" || m.Selection == "override"):
+			default:
+				continue
+			}
+		} else {
+			owner, known := donors[dir]
+			if (!known && defaultDiscs[dir] == "") || m.Selection != "game" {
+				continue
+			}
+			if owner == "" {
+				owner = key
+			}
+			if m.FromRelease != owner {
+				continue
+			}
+		}
+		if exact[dir] == nil {
+			exact[dir] = map[string]bool{}
+		}
+		exact[dir][file] = true
+	}
 }

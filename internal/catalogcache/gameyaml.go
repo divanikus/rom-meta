@@ -17,10 +17,7 @@ func parseGameYAML(contents []byte) (Game, error) {
 	if err != nil {
 		return Game{}, err
 	}
-	if _, err := catalogyaml.Variants(document.Root()); err != nil {
-		return Game{}, err
-	}
-	return gameFromDocument(document), nil
+	return parseCatalogGame(document, contents)
 }
 
 func gameFromDocument(document *catalogyaml.Document) Game {
@@ -37,44 +34,51 @@ func gameFromDocument(document *catalogyaml.Document) Game {
 		}
 	}
 	_ = catalogyaml.Mapping(catalogyaml.Value(root, "releases"), func(name string, value *yaml.Node) error {
-		release := Release{Name: name, Regions: regionTags(name), Tags: releaseTags(name, nil)}
-		release.Title = catalogyaml.Scalar(catalogyaml.Value(value, "title"))
-		if values := catalogyaml.Strings(catalogyaml.Value(value, "regions")); len(values) > 0 {
-			release.Regions = values
-		}
-		release.Tags = releaseTags(name, catalogyaml.Strings(catalogyaml.Value(value, "tags")))
-
-		authority := catalogyaml.Value(value, "authority")
-		if catalogyaml.Scalar(catalogyaml.Value(authority, "source")) == "mame" {
-			release.MAMESet = catalogyaml.Scalar(catalogyaml.Value(authority, "entry_id"))
-			release.Tags = releaseTags(release.Title, release.Tags)
-			manufacturer := catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(value, "mame"), "manufacturer"))
-			qualifiers := manufacturer
-			for _, group := range tagValuePattern.FindAllString(release.Title, -1) {
-				qualifiers += " " + group
-			}
-			for _, marker := range arcadeUnofficialPattern.FindAllString(strings.ToLower(qualifiers), -1) {
-				release.Tags = appendUnique(release.Tags, marker)
-			}
-		}
-		game.Releases = append(game.Releases, release)
+		game.Releases = append(game.Releases, releaseFromNode(name, value))
 		return nil
 	})
-	mediaOrder := 0
+	parseSourceStats(&game, root)
+	return game
+}
+
+func releaseFromNode(name string, value *yaml.Node) Release {
+	release := Release{Name: name, Regions: regionTags(name), Tags: releaseTags(name, nil)}
+	release.Title = catalogyaml.Scalar(catalogyaml.Value(value, "title"))
+	if values := catalogyaml.Strings(catalogyaml.Value(value, "regions")); len(values) > 0 {
+		release.Regions = values
+	}
+	release.Tags = releaseTags(name, catalogyaml.Strings(catalogyaml.Value(value, "tags")))
+
+	authority := catalogyaml.Value(value, "authority")
+	if catalogyaml.Scalar(catalogyaml.Value(authority, "source")) == "mame" {
+		release.MAMESet = catalogyaml.Scalar(catalogyaml.Value(authority, "entry_id"))
+		release.Tags = releaseTags(release.Title, release.Tags)
+		manufacturer := catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(value, "mame"), "manufacturer"))
+		qualifiers := manufacturer
+		for _, group := range tagValuePattern.FindAllString(release.Title, -1) {
+			qualifiers += " " + group
+		}
+		for _, marker := range arcadeUnofficialPattern.FindAllString(strings.ToLower(qualifiers), -1) {
+			release.Tags = appendUnique(release.Tags, marker)
+		}
+	}
+	return release
+}
+func parseSourceStats(game *Game, root *yaml.Node) {
+	mediaOrder := len(game.MediaURLs)
 	_ = catalogyaml.Mapping(catalogyaml.Value(root, "sources"), func(source string, value *yaml.Node) error {
 		game.Sources = appendUnique(game.Sources, source)
 		stat := SourceStat{Source: source, Status: catalogyaml.Scalar(catalogyaml.Value(value, "status"))}
 		matches := catalogyaml.Value(value, "matches")
 		_ = catalogyaml.Sequence(matches, func(match *yaml.Node) error {
 			stat.MatchCount++
-			parseSourceMatchMedia(&game, source, match, &mediaOrder)
+			parseSourceMatchMedia(game, source, match, &mediaOrder)
 			return nil
 		})
 		game.SourceStats = append(game.SourceStats, stat)
 		return nil
 	})
 	sort.Strings(game.Sources)
-	return game
 }
 
 var arcadeUnofficialPattern = regexp.MustCompile(`\b(?:bootleg|hack)\b`)

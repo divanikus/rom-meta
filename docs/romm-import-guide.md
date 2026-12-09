@@ -3,7 +3,8 @@
 **Highly experimental:** RomM export has known issues. Results may be incomplete
 or incorrect.
 
-Use the prepared RomM 5.4.1 importer environment. An administrator configures
+Use an importer image matching the server exactly (5.4.1 or 5.5.1).
+Regenerate plans after a version change. An administrator configures
 native DB, library, Resources and catalog API access once; see
 [setup](romm-server-importer.md).
 A website login is insufficient. Your computer needs no Resources share.
@@ -16,6 +17,11 @@ not every catalog card. List native platform names/aliases in its environment:
 ```shell
 python importer.py platforms
 ```
+
+The physical RomM folder must match a catalog platform folder or an explicit
+metadata alias. For a folder called `snes`, for example, a test platform can
+declare `display_name: snes` in `_platform.yaml`. Check the matched and skipped
+counts before applying. CLI selector aliases alone do not establish this binding.
 
 ## 2. Start rom-meta once for the whole metadata catalog
 
@@ -96,10 +102,17 @@ covers and locks. Do not scan/edit selected games or mutate the source during
 apply. Reload RomM and inspect game pages.
 
 For prepared translations, the native card uses the original game's regional
-metadata title. Translation titles/credits remain in derivative provenance and
-exported filenames. Existing filesystem-derived or previously generated variant
-names can change; explicit custom names and name locks are preserved. Other hacks
-keep their own title unless their ancestry includes a translation.
+heading. It omits mastering codes parsed from the authority name and preserves
+meaningful subtitles, explicit custom names and name locks. Translation titles
+and credits remain in derivative provenance. Other hacks keep their own title
+unless their ancestry includes a translation.
+
+In the plan, `providers.derivative.original_edition` describes the adjacent
+`metadata_release`. A `declared-base` can show mastering codes for the explicitly
+linked edition. A `metadata-default` labels the game's default as the metadata
+source. The translation's pressing remains unknown in that case. The plan
+reports this for each member of a CHD group. Stock RomM still uses filenames in
+its edition selector. The plan retains the exact release keys.
 
 Receipts record completed parts. After failure, fix the cause and create a fresh
 plan with new filenames; completed imports remain. For a read-only repeat:

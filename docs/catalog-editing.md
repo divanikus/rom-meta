@@ -40,13 +40,25 @@ chooses a neutral dark or light palette, remembered by this browser.
    offers Fetch metadata and Export when the library has platforms.
 2. Upload an ordinary XML DAT (`.dat` or `.xml`) or ZIP. For multiple DATs in a
    ZIP, choose the member. The optional platform name overrides detection.
-3. Review the prepared platform, card/release/fingerprint counts and sample
-   releases. **Prepare plan** refreshes the preview after changing options.
+3. Review the platform, schema and counts. New platforms use schema 2.
+   Existing platforms keep their schema. A v2 preview includes editions,
+   discs and variants alongside games, releases and fingerprints. For eligible optical DATs, expand **Disc sets** to inspect
+   additions, preserved declarations and held editions with exact member keys
+   and reasons. Clear additions apply with the import. Held editions remain
+   available for review in the completed result. **Prepare plan** refreshes
+   the preview after changing options.
+   To enable undo, select **Record changes in local history** and choose
+   **Prepare plan**. Review the changed bytes, new and reused recovery data,
+   staging size and peak space estimate. This option starts unchecked.
+   A changed upload or destination invalidates the plan even with history off.
 4. **Import into library** applies the reviewed plan. The completed result offers
    **Fetch metadata** as the next step: it opens source selection with the imported
    platform already checked. Choose sources and review/start the new job there;
    opening the wizard starts no downloads. **Open platform** takes you to the
    saved cards, dismisses the completed import receipt, and refreshes counts.
+   When recording is enabled, a changed import shows its transaction ID.
+   Use **Settings → Catalog history** to inspect the change or preview undo.
+   An unchanged import creates no transaction.
 
 No-Intro, Redump and compatible Logiqx XML use the ordinary CLI importer, including
 library region/alias policy and preservation of existing metadata. No ROMs are
@@ -68,8 +80,9 @@ Failed or incomplete results retain their retry actions. Running tasks have no
 close button; **Remove from queue** remains a separate action.
 
 Operations are scoped to this running server, shared by its authorized clients.
-There is no account-specific history or restart/reboot recovery. Inactive records
-expire after 24 hours or dismissal. Uploads are limited to 256 MiB, XML members
+The operation list resets on server restart. Inactive receipts expire after
+24 hours or dismissal. Recorded [catalog history](catalog-backups.md) survives
+both restart and dismissal. Uploads are limited to 256 MiB, XML members
 to 512 MiB expanded, and the server retains at most 32 operations/uploads.
 Successful imports, dismissed uploads and expired records clean up their inputs.
 An interrupted server can leave its `.rommeta/web-import-*` upload directories;
@@ -89,7 +102,13 @@ and lets you adjust it before choosing sources, data types and parallel workers.
    against the source's list when its task starts; a missing built-in mapping
    does not disable it. Unresolved identities skip without changing cards;
    explicit names/IDs in Settings → Platform mappings can resolve them.
+   For a single platform, check **Record catalog changes in history** to
+   enable [reversible fetch](fetch.md#reversible-fetch) for this pass.
+   Each changed source/type task gets a separate entry. A failed task leaves
+   its staged changes unpublished. **Retry this stage** retains the choice.
 2. **Review tasks** prepares the selected jobs without contacting providers.
+   When recording, check the estimated space for a temporary platform copy.
+   Download and recovery sizes depend on the provider results.
    Review the platform and source/type list, then choose **Start fetching**.
    While another operation is active or queued, this button becomes **Enqueue**;
    the accepted task starts automatically when its turn arrives. The label follows
@@ -392,6 +411,40 @@ opening it does not merge anything.
 Enter **Edit card**, then open **Releases & fingerprints**. The source chooser is
 replaced by release/file forms. You can also enter editing while already on this tab.
 
+#### Native cards (schema 2)
+
+1. Enter a key and choose **Add edition**. Set a display title if needed.
+   Add a release or use the **Edition** selector on an existing release to
+   move it. **Release key** renames a release within its edition. Each
+   edition needs at least one release. Select the default edition and the
+   default release for each edition when the choice is ambiguous.
+2. For multi-disc releases, create each physical image once with **Add disc**.
+   Expand an existing fingerprint and change **File owner** to its disc, or
+   use **Add file** on the disc. A filename alone is an unverified hint.
+3. Choose **Create disc set** on a release with no direct files. Select the
+   preferred disc for each slot. A single slot is valid. Add alternatives
+   for other pressings, or enter a companion card folder and its disc key.
+   Order slots starting at 0 or 1. At least one slot must be required.
+   Only a required slot can be the boot disc. Moving a slot keeps its
+   boot selection, label, role and alternatives together.
+4. Use **Validate changes** to check the draft without publishing. **Done**
+   saves the paired documents. To support undo, enable local history before
+   saving. **Discard** abandons the draft. The **Raw** tab remains available.
+
+Exact file, provider and variant references follow a moved release.
+The editor stops when a provider match covers both a moved release and
+one left behind. Remove only empty editions without dependent metadata.
+Removing a disc set leaves its physical entries in the catalog. A referenced
+disc cannot be deleted. No ROM or media files are moved. Export profiles
+with explicit edition and release keys are separate and may need updating.
+
+Existing edition and disc keys stay fixed in these forms. MAME snapshot
+bindings and derived variant definitions use their own workflows.
+See [disc ownership](catalog-v2.md#one-disc-shared-by-two-editions) for
+an example of two releases using the same physical image.
+
+#### Legacy cards (schema 1)
+
 - **Add release** creates a draft definition. Edit its name, title, regions,
   languages and date; choose the card's default release separately.
 - Renaming updates this card's default, source scopes, variant bases and fingerprint
@@ -417,7 +470,11 @@ edited. Unknown fields, source provenance and YAML comments are retained.
 Forms do not create derived variants; use the existing variant workflow or Raw
 for those definitions.
 
+#### Saving a draft
+
 Both document revisions are checked, including a missing fingerprint file.
+Native saves use a staged platform transaction. For legacy saves without history,
+the following file replacement rules apply.
 Packed catalogs replace their shared metadata ZIP atomically. Loose catalogs stage
 both files before replacement and restore the originals after ordinary write errors;
 they do not provide a two-file transaction across a process crash or power loss.
@@ -529,10 +586,36 @@ catalog writers and the editor share `.rommeta/catalog-write.lock`; older tools 
 manual YAML edits do not participate. A leftover lock is never stolen: remove it
 only after verifying that its writer has stopped.
 
+On a partial failure the review shows which platforms saved groups and how
+many were merged or kept separate. Refresh the remaining review before retrying.
+Direct external edits during an apply can invalidate the whole platform even
+when the edited card is outside the selection. See the
+[publication checks](reviewed-fold-plans.md#platform-publication-checks).
+
 Ordinary selected groups use one staging/swap per platform. MAME uses its
 binding-aware transaction. This is not an all-platform atomic transaction: if a
 later platform or MAME transaction fails, earlier completed changes remain saved.
-Backups are optional and off by default. Check **Keep a backup of the affected
+
+**Record changes in local history** starts unchecked in each final review.
+Selecting it estimates recovery storage before saving. A recorded Arcade
+fold groups selected native changes, the snapshot binding and any ordinary
+changes into one reversal unit. Unsupported files, unsafe archives or suspected
+secrets can block the write. See [local history](catalog-backups.md#local-history)
+for costs, limits and offline diagnostics.
+
+For a card edit, enable recording before saving and inspect the confirmation
+with the storage estimate. Structured edits, raw YAML, fingerprints and
+disc-set declarations can be reversed together as one save. The option
+resets for the next edit.
+
+Open **Settings → Catalog history** on an editable server to filter by
+platform or card. Choose **Details** for one platform transaction, then
+preview undo or redo. Check the affected paths and any hold reason.
+If eligible, confirm the whole transaction. **Keep a backup** is optional.
+An undo creates a new entry. Select that entry to preview redo. See
+[reversal rules](catalog-backups.md#inspect-and-reverse-a-transaction).
+
+Backups are independent and off by default. Check **Keep a backup of the affected
 platforms** in the final review to retain originals for that apply. Manage retained
 copies in **Settings → Backups**; deleting a copy requires confirmation.
 See [backup management](catalog-backups.md) for CLI use and limits.

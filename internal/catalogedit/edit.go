@@ -8,8 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"sort"
 	"strings"
@@ -20,9 +20,10 @@ var Fields = []string{"title", "aliases", "alternate_titles", "description", "de
 
 type Patch map[string]any
 type Card struct {
-	Revision string         `json:"revision"`
-	Fields   map[string]any `json:"fields"`
-	YAML     string         `json:"yaml"`
+	SchemaVersion int            `json:"schema_version,omitempty"`
+	Revision      string         `json:"revision"`
+	Fields        map[string]any `json:"fields"`
+	YAML          string         `json:"yaml"`
 }
 
 func Editable(key string) bool {
@@ -76,7 +77,11 @@ func Inspect(data []byte) (Card, error) {
 	if err != nil {
 		return Card{}, err
 	}
-	card := Card{Revision: Hash(data), Fields: map[string]any{}, YAML: string(data)}
+	v, err := catalogschema.ExplicitNodeVersion(doc.Root())
+	if err != nil {
+		return Card{}, err
+	}
+	card := Card{SchemaVersion: v, Revision: Hash(data), Fields: map[string]any{}, YAML: string(data)}
 	for _, key := range Fields {
 		if node := catalogyaml.Value(doc.Root(), key); node != nil {
 			var value any
@@ -218,24 +223,5 @@ func Delete(node *yaml.Node, key string) {
 	}
 }
 func Save(root, platform, folder, revision string, patch Patch) (Card, error) {
-	path, err := GamePath(root, platform, folder)
-	if err != nil {
-		return Card{}, err
-	}
-	file := filepath.Join(path, "game.yaml")
-	data, err := catalogfs.ReadFile(file)
-	if err != nil {
-		return Card{}, err
-	}
-	if revision == "" || Hash(data) != revision {
-		return Card{}, fmt.Errorf("card changed since it was opened; reload before saving")
-	}
-	updated, err := Apply(data, patch)
-	if err != nil {
-		return Card{}, err
-	}
-	if err := atomicfile.WriteFile(file, updated, 0644); err != nil {
-		return Card{}, err
-	}
-	return Inspect(updated)
+	return SaveEdits(root, platform, folder, revision, []Edit{{Target: Target{Kind: "library"}, Fields: patch}})
 }

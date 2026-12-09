@@ -27,6 +27,7 @@ class InvalidImageError(ValueError):
 
 
 VERSION = "5.4.1"
+SUPPORTED_VERSIONS = (VERSION, "5.5.1")
 MAX_ASSET = 512 << 20
 FIELDS = {"name", "summary", "manual_metadata", "igdb_id", "ss_id", "launchbox_id", "hasheous_id", "tgdb_id", "igdb_metadata", "ss_metadata", "launchbox_metadata", "hasheous_metadata"}
 ROLES = {
@@ -134,7 +135,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def check_native_version(origin=None):
+def check_native_version(origin=None, *, expected=VERSION):
+    if expected not in SUPPORTED_VERSIONS:
+        raise ValueError(f"Unsupported RomM importer image version {expected}")
     origin = os.environ.get("ROMM_SERVER_URL", "http://romm:8080") if origin is None else origin
     parsed = urlparse(origin)
     if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
@@ -151,8 +154,8 @@ def check_native_version(origin=None):
     version = system.get("VERSION") if isinstance(system, dict) else None
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?", version):
         raise ValueError("RomM heartbeat has no valid SYSTEM.VERSION")
-    if version != VERSION:
-        raise ValueError(f"RomM server reports {version}; importer requires {VERSION}. Rebuild the matching importer before continuing")
+    if version != expected:
+        raise ValueError(f"RomM server reports {version}; importer requires {expected}. Rebuild the matching importer before continuing")
     return version
 
 
@@ -166,14 +169,16 @@ class API:
         self.origin = origin.rstrip("/")
         self.token = token
         self.opener = build_opener(NoRedirect())
+        self.catalog_revision = ""
+        self.ownership_index = None
 
     def open(self, uri, data=None):
-        if not re.fullmatch(r"/v1/(selection|platforms|lookup|assets/[a-f0-9]{64})", uri):
+        if not re.fullmatch(r"/v1/(selection|platforms|provider-ownership|lookup|assets/[a-f0-9]{64})", uri):
             raise ValueError("unapproved API route")
         headers = {"Content-Type": "application/json"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
-        return self.opener.open(Request(self.origin + uri, data=canonical(data) if data is not None else None, headers=headers), timeout=None if uri == "/v1/lookup" else 120)
+        return self.opener.open(Request(self.origin + uri, data=canonical(data) if data is not None else None, headers=headers), timeout=None if uri in ("/v1/lookup", "/v1/provider-ownership") else 120)
 
     def selection(self):
         with self.open("/v1/selection") as response:
@@ -197,7 +202,32 @@ class API:
             raise ValueError("invalid catalog platform list")
         return value
 
+    def provider_ownership(self, platform):
+        progress(f"Checking current provider ownership | {platform}")
+        try:
+            with self.open("/v1/provider-ownership", {"platform": platform}) as response:
+                report = json.load(response)
+        except HTTPError as error:
+            detail = error.read(1500).decode("utf-8", errors="replace").strip()
+            if self.token:
+                detail = detail.replace(self.token, "<redacted>")
+            raise ValueError(f"Cannot refresh provider ownership (HTTP {error.code}): {detail}") from None
+        revision = report.get("revision", "") if isinstance(report, dict) else ""
+        if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{64}", revision):
+            raise ValueError("invalid provider ownership revision")
+        ownership = parse_provider_ownership(report)
+        if platform not in ownership:
+            raise ValueError("provider ownership does not cover the requested platform")
+        if self.catalog_revision and self.catalog_revision != revision:
+            raise ValueError("catalog revision changed; start a fresh import plan")
+        self.catalog_revision = revision
+        return ownership
+
     def lookup(self, query):
+        if self.ownership_index is not None and query["platform"] not in self.ownership_index:
+            self.ownership_index.update(self.provider_ownership(query["platform"]))
+        if self.catalog_revision:
+            query = {**query, "revision": self.catalog_revision}
         try:
             with self.open("/v1/lookup", query) as response:
                 value = json.load(response)
@@ -345,15 +375,162 @@ def carrier(asset, role):
     return None
 
 
-def scoped_media_assets(assets, record):
-    # Additional media inherits only shared-card or explicit release/variant
-    # ownership. A folded card is not evidence that another edition's assets fit.
-    root = PurePosixPath(record["game"]) / "media"
-    owners = {record.get("release"), record.get("metadata_release")}
+def native_media_names(game):
+    """Index safe, unambiguous directory names across all native owners."""
+    editions = game.get("editions", {})
+    claimed, names = {}, {}
+
+    def add(owner, name, data):
+        keys = [name, *(data or {}).get("legacy_keys", [])]
+        for key in keys:
+            if key and key.strip() == key and not key.startswith(".") and not key.endswith(".") and not re.search(r'[/\\:<>"|?*\x00-\x1f]', key):
+                claimed.setdefault(key.casefold(), set()).add(owner)
+                names.setdefault(owner, []).append(key)
+
+    for ed, data in editions.items():
+        add(("edition", ed), ed, {})
+        for key, release in data.get("releases", {}).items():
+            add(("release", ed, key), key, release)
+    for section in ("variants", "discs"):
+        for key, data in game.get(section, {}).items():
+            add((section, key), key, data)
+
+    return {owner: [key for key in keys if len(claimed[key.casefold()]) == 1]
+            for owner, keys in names.items()}
+
+
+def edition_media_order(game, record, names=None):
+    """Return unique, safe media directories in inheritance order."""
+    edition = record.get("edition")
+    basis = record.get("release") or record.get("metadata_release")
+    editions = game.get("editions", {})
+    if edition and edition not in editions or basis and basis not in editions.get(edition, {}).get("releases", {}):
+        raise ValueError("unknown edition or release in native media selection")
+    if names is None:
+        names = native_media_names(game)
+    selected = []
     if record.get("variant"):
-        owners.update(record.get("variant_info", {}).get("chain", [record["variant"]]))
+        chain = record.get("variant_info", {}).get("chain", [record["variant"]])
+        selected.extend(("variants", key) for key in chain)
+    if basis:
+        selected.append(("release", edition, basis))
+    if edition:
+        selected.append(("edition", edition))
+    return [key for owner in selected for key in names.get(owner, [])]
+
+
+def selected_media_format(role, suffix):
+    if role == "manual":
+        return suffix in (".pdf", ".md", ".txt")
+    if role == "video":
+        return suffix in (".mp4", ".mkv", ".avi", ".wmv", ".mov", ".webm", ".m4v")
+    return role in {"cover", "screenshot", "logo", "title-screen", "box-3d", "back-cover", "fanart",
+                    "cart-front", "cart-back", "cart-3d", "disc", "box-spine", "banner", "icon"} and suffix in {
+        ".png", ".jpg", ".jpeg", ".webp"}
+
+
+def selected_native_paths(game, record, root, names):
+    """Allow individually selected files without opening their owner directories."""
+    if not record.get("media"):
+        return set()
+    edition = record.get("edition")
+    basis = record.get("release") or record.get("metadata_release")
+    variant = record.get("variant")
+    editions = game.get("editions", {})
+    releases = editions.get(edition, {}).get("releases", {})
+    owner = releases.get(basis) or {}
+    discs = game.get("discs", {})
+    disc_names, donors = set(), {}
+
+    def add_disc(key, folders):
+        if key in discs and not (discs[key] or {}).get("hold"):
+            folders.update(names.get(("discs", key), []))
+
+    def add_set(payload, folders):
+        for slot in (payload.get("disc_set") or {}).get("discs", []):
+            if not slot.get("card"):
+                for key in [slot.get("disc"), *slot.get("alternatives", [])]:
+                    add_disc(key, folders)
+
+    if variant:
+        variants = game.get("variants", {})
+        chain = []
+        key = variant
+        while key:
+            if key in chain or key not in variants:
+                return set()
+            chain.append(key)
+            base = variants[key].get("based_on") or {}
+            key = base.get("variant")
+        if chain != record.get("variant_info", {}).get("chain", chain) or record.get("release"):
+            return set()
+        if (base.get("edition") or "") != (edition or "") or (base.get("release") or "") != (basis or ""):
+            return set()
+        if variants[variant].get("disc_set"):
+            add_set(variants[variant], disc_names)
+        elif base.get("disc") and not basis:
+            add_disc(base["disc"], disc_names)
+        elif base.get("release"):
+            add_set(owner, disc_names)
+
+        # A migrated game-only variant may borrow selected display values
+        # while its identity and metadata_release remain unqualified.
+        if (not base and not edition and not basis and game.get("legacy_keys")
+                and variants[variant].get("legacy_keys") and len(editions) == 1):
+            ed, data = next(iter(editions.items()))
+            releases = data.get("releases", {})
+            default = data.get("default_release") or (next(iter(releases)) if len(releases) == 1 else None)
+            if default in releases and (game.get("default_edition") or ed) == ed:
+                folders = set(names.get(("edition", ed), []))
+                add_set(releases[default] or {}, folders)
+                donors.update(dict.fromkeys(folders, default))
+                for key in releases:
+                    donors.update(dict.fromkeys(names.get(("release", ed, key), []), key))
+    elif not record.get("metadata_release") or record["metadata_release"] == basis:
+        add_set(owner, disc_names)
+
+    if variant:
+        selections = ("base", "override") if basis else ("game",)
+    else:
+        selections = ("", "override") if record.get("release") else ("game",)
+    paths = set()
+    for role, media in record["media"].items():
+        path = media.get("source_path")
+        if not path or media.get("from_variant"):
+            continue
+        try:
+            file = PurePosixPath(relative(path))
+        except ValueError:
+            continue
+        if file.parent.parent != root or "\x00" in path:
+            continue
+        if not selected_media_format(role, file.suffix.lower()):
+            continue
+        folder = file.parent.name
+        source = media.get("from_release")
+        if folder in disc_names:
+            if (not source or source == basis) and media.get("selection", "") in selections:
+                paths.add(path)
+        elif media.get("selection") == "game" and source and donors.get(folder) == source:
+            paths.add(path)
+    return paths
+
+
+def scoped_media_assets(assets, record, card=None):
+    # A folded card alone cannot authorize another edition's assets.
+    root = PurePosixPath(record["game"]) / "media"
+    game = card["game"]["data"] if card else {}
+    selected = set()
+    if game.get("schema_version") == 2:
+        names = native_media_names(game)
+        owners = edition_media_order(game, record, names)
+        selected = selected_native_paths(game, record, root, names)
+    else:
+        owners = {record.get("release"), record.get("metadata_release")}
+        if record.get("variant"):
+            owners.update(record.get("variant_info", {}).get("chain", [record["variant"]]))
     parents = {root} | {root / owner for owner in owners if owner}
-    return [asset for asset in assets if PurePosixPath(asset["path"]).parent in parents]
+    return [asset for asset in assets if asset["path"] in selected or PurePosixPath(asset["path"]).parent in parents]
 
 
 def asset_rank(asset, record, card, policy):
@@ -362,7 +539,10 @@ def asset_rank(asset, record, card, policy):
     variants = rule.get("variants", ["original", "unknown", "reconstructed", "fanart"])
     release = record.get("release", "")
     basis = release or record.get("metadata_release", "")
-    regions = [str(v).lower() for v in card["game"]["data"].get("releases", {}).get(basis, {}).get("regions", [])]
+    game = card["game"]["data"]
+    native = game.get("schema_version") == 2
+    data = game.get("editions", {}).get(record.get("edition"), {}) if native else game
+    regions = [str(v).lower() for v in (data.get("releases", {}).get(basis) or {}).get("regions", [])]
     region = asset.get("region", "").lower()
     region_score = 0 if region in regions else (1 if region in ("", "world", "unspecified") else 2)
     source_score = sources.index(asset["source"]) if asset["source"] in sources else len(sources)
@@ -370,6 +550,10 @@ def asset_rank(asset, record, card, policy):
     variant_score = variants.index(variant) if variant in variants else len(variants)
     # Prefer the exact release folder, then ordinary card art, then same-card donor.
     parent = PurePosixPath(asset["path"]).parent.name
+    if native:
+        owners = edition_media_order(game, record)
+        scope_score = owners.index(parent) if parent in owners else len(owners)
+        return (scope_score, variant_score, region_score, source_score, asset["path"])
     scope_score = 0 if release and parent == release else (1 if parent == "media" else 2)
     if record.get("variant"):
         chain = record.get("variant_info", {}).get("chain", [record["variant"]])
@@ -403,7 +587,10 @@ def cover_review_entries(review, platform_id):
 def selected_cover(selection, item):
     selected = item["record"].get("media", {}).get("cover", {}).get("source_path")
     card = selection["cards"][item["record"]["game"]]
-    return next((asset for asset in card["assets"] if asset["path"] == selected and asset["kind"] == "box-front"), None)
+    assets = card["assets"]
+    if card["game"]["data"].get("schema_version") == 2:
+        assets = scoped_media_assets(assets, item["record"], card)
+    return next((asset for asset in assets if asset["path"] == selected and asset["kind"] == "box-front"), None)
 
 
 def refreshed_cover_paths(before, asset):
@@ -480,9 +667,111 @@ def igdb_reference_repair(before, providers, enabled):
     return {"before_id": old, "after_id": target, "review": copy.deepcopy(review)}
 
 
+def hasheous_exclusions(raw):
+    """Read reviewed ambiguous Hasheous IDs keyed by native platform folder."""
+    value = json.loads(raw)
+    if not isinstance(value, dict) or any(
+        not platform or not isinstance(ids, list) or
+        any(type(ident) is not int or ident <= 0 for ident in ids)
+        for platform, ids in value.items()
+    ):
+        raise ValueError("ROMM_HASHEOUS_EXCLUSIONS must map platform folders to positive integer ID lists")
+    return {platform: frozenset(ids) for platform, ids in value.items()}
+
+
+def load_provider_ownership(path):
+    if not path:
+        return {}
+    return parse_provider_ownership(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def parse_provider_ownership(report):
+    if report.get("schema_version") != 1 or report.get("errors"):
+        raise ValueError("provider ownership index is incomplete or unsupported")
+    indexes = {platform: {} for platform in report["platforms"]}
+    for platform, keys in report["collisions"].items():
+        index = indexes[platform]
+        corroboration = {}
+        for key in keys:
+            pair = (key["field"], key["id"])
+            direct, derived = set(key["direct"]), set(key["derived"])
+            owner = next(iter(direct)) if len(direct) == 1 else None
+            prefix = "platforms/" + platform + "/"
+            if (pair in index or len(direct | derived) < 2 or key["owner"] != owner
+                    or not all(card.startswith(prefix) for card in direct | derived)):
+                raise ValueError("invalid provider ownership entry")
+            index[pair] = owner
+            # Regional catalog cards can describe the same provider game. Two
+            # independent direct providers must agree on exactly the same set
+            # of cards; Hasheous-derived references cannot corroborate themselves.
+            if len(direct) > 1 and key["field"] in {"igdb_id", "ss_id", "launchbox_id"}:
+                corroboration.setdefault(frozenset(direct), set()).add(key["field"])
+        for key in keys:
+            direct = frozenset(key["direct"])
+            if len(corroboration.get(direct, ())) >= 2:
+                index[key["field"], key["id"]] = direct
+    return indexes
+
+
+def prepare_provider_ownership(runtime, api):
+    capabilities = api.capabilities()
+    if capabilities is not None and capabilities.get("provider_ownership") == 1:
+        api.ownership_index = {}
+        runtime.provider_ownership = api.ownership_index
+        return
+    legacy_path = os.environ.get("ROMM_PROVIDER_OWNERSHIP")
+    if not legacy_path and capabilities is not None:
+        raise ValueError("Catalog API does not provide provider ownership; upgrade RomMeta before importing")
+    runtime.provider_ownership = load_provider_ownership(legacy_path)
+
+
+PROVIDER_ID_FIELDS = {
+    "hasheous": "hasheous_id", "igdb": "igdb_id", "tgdb": "tgdb_id",
+    "screenscraper": "ss_id", "launchbox": "launchbox_id",
+}
+
+
+def exclude_ambiguous_identities(projection, excluded_hasheous_ids, ownership, game):
+    slots = projection["providers"].get("slots", {})
+    excluded = set()
+    for source, field in PROVIDER_ID_FIELDS.items():
+        key = (field, slots.get(source, {}).get("id"))
+        owner = ownership.get(key)
+        permitted = game in owner if isinstance(owner, frozenset) else owner == game
+        if key in ownership and not permitted:
+            excluded.add(source)
+    if slots.get("hasheous", {}).get("id") in excluded_hasheous_ids:
+        excluded.add("hasheous")
+    if "hasheous" in excluded:
+        excluded.update(name for name, slot in slots.items() if slot.get("source") == "hasheous-reference")
+    if not excluded:
+        return projection
+
+    projection = copy.deepcopy(projection)
+    providers = projection["providers"]
+    for source in sorted(excluded):
+        field = PROVIDER_ID_FIELDS[source]
+        projection["form"].pop(field, None)
+        projection["form"].pop("raw_" + field.removesuffix("_id") + "_metadata", None)
+        providers.setdefault("excluded_identity_slots", {})[source] = providers["slots"].pop(source)
+    return projection
+
+
 def plan_entry(runtime, selection, item, snapshot, projection, repair_igdb_references=False, cover_review=None, invalid_images=None):
-    before = snapshot["columns"]
+    exclusions = getattr(runtime, "hasheous_exclusions", {})
+    ownership = getattr(runtime, "provider_ownership", {})
     record = item["record"]
+    game = record["game"]
+    platform_index = {}
+    if ownership:
+        source_platform = PurePosixPath(game).parts[1]
+        if source_platform not in ownership:
+            raise ValueError(f"provider ownership index does not cover {source_platform}")
+        platform_index = ownership[source_platform]
+    projection = exclude_ambiguous_identities(
+        projection, exclusions.get(snapshot["platform_fs_slug"], ()), platform_index, game
+    )
+    before = snapshot["columns"]
     card = selection["cards"][record["game"]]
     locks = set(before.get("locked_fields") or [])
     patch = {}
@@ -513,7 +802,7 @@ def plan_entry(runtime, selection, item, snapshot, projection, repair_igdb_refer
         patch["slug"] = slug
     files = []
     omissions = []
-    assets = scoped_media_assets(card["assets"], record)
+    assets = scoped_media_assets(card["assets"], record, card)
     invalid = getattr(runtime, "invalid_images", {}) if invalid_images is None else invalid_images
 
     def usable(asset):
@@ -526,7 +815,8 @@ def plan_entry(runtime, selection, item, snapshot, projection, repair_igdb_refer
         return False
 
     # Cover/manual paths are explicit selections made by the export profile.
-    by_path = {asset["path"]: asset for asset in card["assets"]}
+    allowed = assets if card["game"]["data"].get("schema_version") == 2 else card["assets"]
+    by_path = {asset["path"]: asset for asset in allowed}
     selected = record.get("media", {})
     cover = by_path.get(selected.get("cover", {}).get("source_path"))
     if cover and not usable(cover):
@@ -647,6 +937,48 @@ def resolve_target(runtime, selection, name):
 IDENTITY_FIELDS = {"igdb": "igdb_id", "screenscraper": "ss_id", "launchbox": "launchbox_id", "hasheous": "hasheous_id"}
 
 
+# RomM 5.4.1 selects the first present identity in this order. The 5.5.1
+# gallery uses connected components across all nine provider namespaces.
+GALLERY_FIELDS = ("igdb_id", "ss_id", "moby_id", "ra_id", "hasheous_id", "launchbox_id", "tgdb_id", "flashpoint_id", "steam_id")
+
+
+def edition_grouping_risks(entries):
+    """Predict cross-edition groups within this selection, never assign IDs."""
+    if not any(e["record"].get("edition") for e in entries):
+        return []
+    risks = []
+    for version in SUPPORTED_VERSIONS:
+        parent, seen = {}, {}
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, entry in enumerate(entries):
+            parent[i] = i
+            row = {**entry["before"]["columns"], **entry["patch"]}
+            for field in GALLERY_FIELDS:
+                if row.get(field) is None:
+                    continue
+                key = row.get("platform_id"), field, str(row[field])
+                parent[find(i)] = find(seen.setdefault(key, i))
+                if version == "5.4.1":
+                    break
+        groups = {}
+        for i, entry in enumerate(entries):
+            record = entry["record"]
+            if record.get("edition"):
+                groups.setdefault(find(i), {}).setdefault((record["game"], record["edition"]), []).append(entry["id"])
+        for group in groups.values():
+            if len(group) > 1:
+                risks.append({"runtime": version, "owners": [
+                    {"game": game, "edition": edition, "ids": sorted(ids)}
+                    for (game, edition), ids in sorted(group.items())]})
+    return risks
+
+
 def reconcile_identities(entries):
     """Complete only conflict-free source identity components, never name unions."""
     # Recompute derived actions from original projection, including older drafts.
@@ -674,7 +1006,9 @@ def reconcile_identities(entries):
         if entry["providers"].get("reference_reviews"):
             continue  # Curated foreign-reference decisions must not be undone by inheritance.
         for field, value in ids.items():
-            key = field, value
+            record = entry["record"]
+            scope = (record["game"], record["edition"]) if record.get("edition") else None
+            key = scope, field, value
             if key in seen:
                 parent[find(i)] = find(seen[key])
             seen[key] = i
@@ -826,7 +1160,11 @@ def build_plan(runtime, api, platform_id=None, prefix=None, expected_ids=None, p
     if update_mode:
         for entry in entries:
             runtime.validate_patch(entry["patch"])
-    result = {"schema_version": 1, "repair_igdb_references": repair_igdb_references, "cover_refresh_review": cover_review, "runtime": VERSION, "api": api.origin, "source_digest": selection["digest"], "invalid_images": dict(getattr(runtime, "invalid_images", {})), "coverage": source_coverage, "platform_id": platform_id, "platform_fs_slug": native_fs_slug or selection["platform"], "prefix": prefix, "entries": entries, "resource_bytes": sum(f["asset"]["size"] for e in entries for f in e["files"]), "unique_download_bytes": sum(a["size"] for a in {f["asset"]["id"]: f["asset"] for e in entries for f in e["files"]}.values())}
+    result = {"schema_version": 1, "repair_igdb_references": repair_igdb_references, "cover_refresh_review": cover_review, "runtime": runtime.version, "api": api.origin, "source_digest": selection["digest"], "invalid_images": dict(getattr(runtime, "invalid_images", {})), "coverage": source_coverage, "platform_id": platform_id, "platform_fs_slug": native_fs_slug or selection["platform"], "prefix": prefix, "entries": entries, "resource_bytes": sum(f["asset"]["size"] for e in entries for f in e["files"]), "unique_download_bytes": sum(a["size"] for a in {f["asset"]["id"]: f["asset"] for e in entries for f in e["files"]}.values())}
+    risks = edition_grouping_risks(entries)
+    if risks:
+        result["edition_grouping_risks"] = risks
+        progress(f"WARNING | Native gallery may combine editions in {len(risks)} groups across the two modeled versions")
     if update_mode:
         result.update(update_mode="metadata-covers", resource_scope=copy.deepcopy(runtime.resource_scope), quality=quality)
     return result
@@ -840,7 +1178,7 @@ def preflight(runtime, api, plan):
             entry["providers"]["conflicts"].sort(key=lambda c: c["provider"])
     if plan.get("kind") == "check":
         raise ValueError("read-only check report cannot be applied; create a fresh plan")
-    if not isinstance(plan.get("repair_igdb_references", False), bool) or plan.get("schema_version") != 1 or plan.get("runtime") != VERSION or plan.get("api") != api.origin or not plan.get("entries"):
+    if not isinstance(plan.get("repair_igdb_references", False), bool) or plan.get("schema_version") != 1 or plan.get("runtime") != runtime.version or plan.get("api") != api.origin or not plan.get("entries"):
         raise ValueError("invalid native import plan")
     if "lookup" in plan:
         if not isinstance(api, LookupAPI) or api.query != plan["lookup"]:
@@ -1136,7 +1474,7 @@ def build_batch(runtime, api, path, platform=None, limit=0, batch_size=100, *, c
     parts = path.with_name(path.stem + "-parts")
     if path.exists() or parts.exists():
         raise ValueError("plan/parts already exist; choose a new --out filename")
-    result = {"schema_version": 1, "kind": "cover-baseline" if baseline_only else ("check" if check_only else "batch"), "runtime": VERSION, "api": api.origin, "status": "building", "native_platforms_hash": digest(platforms), "capabilities_hash": digest(capabilities), "platforms": [], "parts": [], "entries": 0, "changed": 0, "resource_bytes": 0, "unique_download_bytes": 0, "limit_per_platform": limit, "matches": match or []}
+    result = {"schema_version": 1, "kind": "cover-baseline" if baseline_only else ("check" if check_only else "batch"), "runtime": runtime.version, "api": api.origin, "status": "building", "native_platforms_hash": digest(platforms), "capabilities_hash": digest(capabilities), "platforms": [], "parts": [], "entries": 0, "changed": 0, "resource_bytes": 0, "unique_download_bytes": 0, "limit_per_platform": limit, "matches": match or []}
     if baseline_only:
         result["covers"] = {}
     if check_only:
@@ -1275,7 +1613,7 @@ def update_batch(runtime, api, path, platform=None, baseline_path=None, reuse_pl
     baseline = None
     if baseline_path:
         saved = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
-        if saved.get("kind") != "cover-baseline" or saved.get("status") != "ready" or saved.get("api") != api.origin or saved.get("native_platforms_hash") != digest(platform_rows(runtime)):
+        if saved.get("kind") != "cover-baseline" or saved.get("runtime") != runtime.version or saved.get("status") != "ready" or saved.get("api") != api.origin or saved.get("native_platforms_hash") != digest(platform_rows(runtime)):
             raise ValueError("invalid cover baseline; generate it before changing the profile")
         baseline = dict(saved["covers"], _digest=hash_file(baseline_path)["sha256"])
     previous = getattr(runtime, "resource_scope", None)
@@ -1287,7 +1625,7 @@ def update_batch(runtime, api, path, platform=None, baseline_path=None, reuse_pl
 
 
 def batch_parts(runtime, api, plan, path):
-    if plan.get("kind") != "batch" or plan.get("status") != "ready" or plan.get("schema_version") != 1 or plan.get("runtime") != VERSION or plan.get("api") != api.origin:
+    if plan.get("kind") != "batch" or plan.get("status") != "ready" or plan.get("schema_version") != 1 or plan.get("runtime") != runtime.version or plan.get("api") != api.origin:
         raise ValueError("invalid or incomplete batch plan; prepare a fresh plan")
     if digest(platform_rows(runtime)) != plan["native_platforms_hash"] or digest(api.capabilities()) != plan["capabilities_hash"]:
         raise ValueError("native/catalog platforms changed; prepare a fresh plan")
@@ -1348,12 +1686,13 @@ def run_batch(runtime, api, plan, path, receipt_path=None):
 
 
 class NativeRuntime:
+    version = VERSION
+
     def __init__(self):
         sys.path.insert(0, "/backend")
         from utils import get_version
-        if get_version() != VERSION:
-            raise ValueError("importer image requires RomM " + VERSION)
-        check_native_version()
+        self.version = check_native_version(expected=get_version())
+        self.hasheous_exclusions = hasheous_exclusions(os.environ.get("ROMM_HASHEOUS_EXCLUSIONS", "{}"))
         from config import LIBRARY_BASE_PATH, RESOURCES_BASE_PATH
         from config.config_manager import MetadataMediaType
         from handler.database import db_rom_handler
@@ -1640,8 +1979,13 @@ def print_platforms(runtime):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "arcade-groups":
+        from arcade_groups import main as groups_main
+        return groups_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("arcade-groups", help="Reconcile MAME versions from a DAT and an existing source plan, without media")
     sub.add_parser("platforms", help="List actual RomM platform names and aliases; no RomMeta API required")
     plan = sub.add_parser("plan")
     plan.add_argument("--api", required=True)
@@ -1689,16 +2033,16 @@ def main(argv=None):
     if args.command == "platforms":
         print_platforms(runtime)
         return
-    if args.command == "check":
+    if args.command != "apply":
         api = API(args.api, os.environ.get("ROMMETA_API_TOKEN", ""))
+        prepare_provider_ownership(runtime, api)
+    if args.command == "check":
         check_batch(runtime, api, args.out, args.platform, args.limit, args.batch_size, match=args.match)
         return
     if args.command in ("cover-baseline", "refresh"):
-        api = API(args.api, os.environ.get("ROMMETA_API_TOKEN", ""))
         update_batch(runtime, api, args.out, args.platform, getattr(args, "cover_baseline", None), getattr(args, "reuse_plan", None), match=args.match)
         return
     if args.command == "plan":
-        api = API(args.api, os.environ.get("ROMMETA_API_TOKEN", ""))
         caps = api.capabilities() if hasattr(api, "capabilities") else None
         if args.all or caps is not None and args.platform is not None:
             if args.expect_ids or args.repair_igdb_references or args.refresh_covers or args.export_cover_review:
@@ -1738,6 +2082,7 @@ def main(argv=None):
         if value.get("kind") in ("check", "cover-baseline"):
             parser.error("read-only report cannot be applied; create a fresh plan or refresh")
         api = API(value["api"], os.environ.get("ROMMETA_API_TOKEN", ""))
+        prepare_provider_ownership(runtime, api)
         if value.get("kind") == "batch":
             if args.apply and not args.out:
                 parser.error("--apply requires a new --out receipt")

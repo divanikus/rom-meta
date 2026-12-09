@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"rommeta/internal/catalogchanges"
 	"rommeta/internal/catalogedit"
+	"rommeta/internal/catalogfold"
 	"rommeta/internal/dat"
 )
 
@@ -88,7 +90,7 @@ func TestDATImportContinuesWithoutBrowserAndApplyIsIdempotent(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	ready := waitImport(t, s, op.ID, "ready")
-	if ready.Summary.Games != 2 {
+	if ready.Summary.Games != 2 || ready.Summary.Schema != 2 || ready.Summary.Editions != 2 {
 		t.Fatal(ready)
 	}
 	if _, err := os.Stat(filepath.Join(s.root, "platforms", ready.Summary.Platform)); !os.IsNotExist(err) {
@@ -164,6 +166,9 @@ func TestDATImportContinuesWithoutBrowserAndApplyIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	options.Prepare = func(_ string, schema int) (dat.PlatformStage, error) {
+		return catalogfold.ImportStage(t.Context(), cli, "cli", schema, true, false, nil), nil
+	}
 	result, err := dat.Import(path, options)
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +184,36 @@ func TestDATImportContinuesWithoutBrowserAndApplyIsIdempotent(t *testing.T) {
 				t.Fatalf("web/CLI mismatch: %s/%s: %v", folder, name, e)
 			}
 		}
+	}
+}
+func TestDATDiscSetPlanMatchesCLIAndAppliesSafeAdditions(t *testing.T) {
+	s, _ := importTestServer(t)
+	source := []byte(`<datafile><header><name>3DO Interactive Multiplayer</name><author>Redump</author><version>1</version></header>
+	<game name="Echo (France) (Disc 1)"><rom name="One.bin" size="1" crc="12345678"/></game>
+	<game name="Echo (France) (Disc 2)"><rom name="Two.bin" size="2" crc="87654321"/></game>
+	<game name="Echo (USA) (Disc 1 of 3)"><rom name="Other.bin" size="3" crc="12345679"/></game>
+	</datafile>`)
+	w, op := uploadTestDAT(t, s, "optical.dat", source)
+	if w.Code != 202 {
+		t.Fatal(w.Body.String())
+	}
+	ready := waitImport(t, s, op.ID, "ready")
+	path := filepath.Join(t.TempDir(), "optical.dat")
+	if err := os.WriteFile(path, source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cli, err := dat.Import(path, dat.ImportOptions{DataRoot: t.TempDir(), Schema: 2})
+	if err != nil || cli.DiscSets.Added != 1 || cli.DiscSets.Held != 1 ||
+		!reflect.DeepEqual(ready.Summary.DiscSets, cli.DiscSets) {
+		t.Fatalf("CLI/browser preview differs: %+v %+v %v", cli.DiscSets, ready.Summary.DiscSets, err)
+	}
+	w, _ = catalogCall(t, s, "/api/catalog/import-apply", importAction{ID: op.ID, Revision: ready.Revision})
+	if w.Code != 202 {
+		t.Fatal(w.Body.String())
+	}
+	applied := waitImport(t, s, op.ID, "succeeded")
+	if !reflect.DeepEqual(applied.Summary.DiscSets, ready.Summary.DiscSets) || applied.Summary.Written == 0 {
+		t.Fatalf("safe addition did not apply with a held edition: %+v", applied.Summary)
 	}
 }
 func TestDATZIPSelectionAndChangedCatalogRequireNewPlan(t *testing.T) {
@@ -299,5 +334,69 @@ func TestDATImportUsesSharedLibraryPolicy(t *testing.T) {
 	}
 	if fmt.Sprint(options.RegionPriority) != "[japan usa]" {
 		t.Fatal(options)
+	}
+}
+
+func TestDATBrowserKeepsExistingSchema(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			s, _ := importTestServer(t)
+			path := filepath.Join(t.TempDir(), "example.dat")
+			writeTestFile(t, path, webTestDAT)
+			opts := dat.ImportOptions{DataRoot: s.root, Apply: true, Schema: version, Stage: catalogfold.ImportStage(t.Context(), s.root, "cli", version, true, false, nil)}
+			opts, err := dat.LibraryOptions(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := dat.Import(path, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := filepath.Join(first.PlatformPath, "Orbit", "game.yaml")
+			original, err := os.ReadFile(card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, op := uploadTestDAT(t, s, "example.dat", []byte(webTestDAT))
+			if w.Code != 202 {
+				t.Fatal(w.Body.String())
+			}
+			plan := waitImport(t, s, op.ID, "ready")
+			if plan.Summary.Schema != version {
+				t.Fatalf("wanted v%d, got %+v", version, plan.Summary)
+			}
+			w, _ = catalogCall(t, s, "/api/catalog/import-apply", importAction{ID: op.ID, Revision: plan.Revision})
+			if w.Code != 202 {
+				t.Fatal(w.Body.String())
+			}
+			done := waitImport(t, s, op.ID, "succeeded")
+			after, err := os.ReadFile(card)
+			// The legacy merge normalizes the blank line before releases.
+			if version == 1 {
+				original = bytes.ReplaceAll(original, []byte("\n\nreleases:"), []byte("\nreleases:"))
+			}
+			if err != nil || !bytes.Equal(original, after) || done.Summary.Schema != version || version == 2 && done.Summary.Written != 0 {
+				t.Fatalf("v%d refresh: %v, before %q after %q, writes %d", version, err, original, after, done.Summary.Written)
+			}
+		})
+	}
+}
+
+func TestDATBrowserRejectsSchemaChangeWithoutHistory(t *testing.T) {
+	s, _ := importTestServer(t)
+	_, op := uploadTestDAT(t, s, "example.dat", []byte(webTestDAT))
+	ready := waitImport(t, s, op.ID, "ready")
+	dir := filepath.Join(s.root, "platforms", ready.Summary.Platform)
+	writeTestFile(t, filepath.Join(dir, "_platform.yaml"), "name: Original\n")
+	w, _ := catalogCall(t, s, "/api/catalog/import-apply", importAction{ID: op.ID, Revision: ready.Revision})
+	if w.Code != 202 {
+		t.Fatal(w.Body.String())
+	}
+	failed := waitImport(t, s, op.ID, "failed")
+	if !strings.Contains(failed.Error, "changed") {
+		t.Fatal(failed.Error)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Orbit")); !os.IsNotExist(err) {
+		t.Fatal("stale plan wrote files", err)
 	}
 }

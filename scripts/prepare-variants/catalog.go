@@ -43,6 +43,13 @@ func addEntry(g, f *catalogyaml.Document, e entry) (bool, error) {
 	v := map[string]any{"kind": e.Variant.Kind}
 	if e.Variant.BasedOn != "" {
 		v["based_on"] = e.Variant.BasedOn
+		if nativeDoc(g) {
+			if e.Variant.Edition != "" {
+				v["based_on"] = map[string]string{"edition": e.Variant.Edition, "release": e.Variant.BasedOn}
+			} else {
+				v["based_on"] = map[string]string{"variant": e.Variant.BasedOn}
+			}
+		}
 	}
 	if e.Variant.Title != "" {
 		v["title"] = e.Variant.Title
@@ -160,6 +167,13 @@ func sameYAML(a, b *yaml.Node) bool {
 }
 
 func checkBundle(g, f *catalogyaml.Document) error {
+	if nativeDoc(g) {
+		_, err := nativeCard("selected", g, f)
+		return err
+	}
+	if err := requireLegacyPair(g, f); err != nil {
+		return err
+	}
 	if _, err := catalogyaml.Variants(g.Root()); err != nil {
 		return err
 	}

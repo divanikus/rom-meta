@@ -22,6 +22,9 @@ def projection(selection, rows):
 
 
 class FakeAPI:
+    def capabilities(self):
+        return None
+
     origin = "http://catalog.test"
     def __init__(self, selection, content):
         self.value = selection
@@ -140,6 +143,85 @@ class ImporterTest(unittest.TestCase):
         self.addCleanup(self.project_patch.stop)
     def make_plan(self):
         return imp.build_plan(self.runtime, self.api, 49, "roms/Test/retail", {1, 2}, projector=projection)
+    def test_plan_cannot_cross_native_versions(self):
+        legacy = self.make_plan()
+        self.runtime.version = "5.5.1"
+        current = self.make_plan()
+        self.assertEqual(current["runtime"], "5.5.1")
+        imp.preflight(self.runtime, self.api, current)
+        with self.assertRaisesRegex(ValueError, "invalid native import plan"):
+            imp.preflight(self.runtime, self.api, legacy)
+        self.runtime.version = "5.4.1"
+        with self.assertRaisesRegex(ValueError, "invalid native import plan"):
+            imp.preflight(self.runtime, self.api, current)
+
+    def test_cross_card_ownership_keeps_only_direct_owner_in_separate_batches(self):
+        policy = {("igdb_id", 42): "platforms/Test/Owner", ("ss_id", 55): None}
+        projection = {
+            "providers": {"slots": {"igdb": {"id": 42, "source": "hasheous-reference"},
+                                    "screenscraper": {"id": 55, "source": "screenscraper"}}},
+            "form": {"igdb_id": "42", "ss_id": "55", "raw_ss_metadata": "{}", "name": "Game"},
+        }
+        ref = imp.exclude_ambiguous_identities(projection, (), policy, "platforms/Test/Other")
+        self.assertEqual(ref["form"], {"name": "Game"})
+        self.assertEqual(set(ref["providers"]["excluded_identity_slots"]), {"igdb", "screenscraper"})
+        projection["providers"]["slots"]["igdb"]["source"] = "igdb"
+        direct = imp.exclude_ambiguous_identities(projection, (), policy, "platforms/Test/Owner")
+        self.assertEqual(direct["form"], {"name": "Game", "igdb_id": "42"})
+        self.assertIn("ss_id", projection["form"])
+
+    def test_regional_card_owners_need_independent_direct_corroboration(self):
+        a, b, foreign = ["platforms/Test/" + n for n in ("Original", "Regional", "Other")]
+        def collision(field, value, direct, derived=()):
+            return {"field": field, "id": value, "direct": direct, "derived": list(derived),
+                    "owner": direct[0] if len(direct) == 1 else None}
+        def parse(keys):
+            return imp.parse_provider_ownership({"schema_version": 1, "platforms": ["Test"],
+                                                  "collisions": {"Test": keys}})["Test"]
+        igdb = collision("igdb_id", 42, [a, b], [foreign])
+        ss = collision("ss_id", 55, [a, b])
+        hasheous = collision("hasheous_id", 66, [a, b])
+        policy = parse([igdb, ss, hasheous])
+        self.assertEqual(policy[("igdb_id", 42)], frozenset((a, b)))
+        self.assertEqual(policy[("hasheous_id", 66)], frozenset((a, b)))
+        projection = {"providers": {"slots": {"igdb": {"id": 42, "source": "igdb"}}},
+                      "form": {"igdb_id": "42"}}
+        for card in (a, b):
+            self.assertEqual(imp.exclude_ambiguous_identities(projection, (), policy, card), projection)
+        self.assertNotIn("igdb_id", imp.exclude_ambiguous_identities(projection, (), policy, foreign)["form"])
+        # A second Hasheous claim or an indirect reference is not independent.
+        self.assertIsNone(parse([igdb, hasheous])[("igdb_id", 42)])
+        indirect = collision("ss_id", 55, [], [a, b])
+        self.assertIsNone(parse([igdb, indirect])[("igdb_id", 42)])
+        # Overlapping claim sets must not make a transitive union of games.
+        overlap = collision("ss_id", 55, [b, foreign])
+        self.assertIsNone(parse([igdb, overlap])[("igdb_id", 42)])
+
+    def test_reviewed_hasheous_exclusion_applies_to_plan_and_preflight(self):
+        self.runtime.hasheous_exclusions = imp.hasheous_exclusions('{"Sega - Game Gear":[42]}')
+
+        def shared_id(selection, rows):
+            outputs = projection(selection, rows)
+            for output in outputs.values():
+                output["providers"]["slots"].update(
+                    hasheous={"id": 42, "source": "hasheous"},
+                    tgdb={"id": 55, "source": "hasheous-reference"},
+                )
+                output["form"].update(
+                    hasheous_id="42", tgdb_id="55",
+                    raw_hasheous_metadata='{"redump_match":true}',
+                )
+            return outputs
+
+        with patch.object(imp, "project", shared_id):
+            plan = imp.build_plan(self.runtime, self.api, 49, "roms/Test/retail", {1, 2})
+            imp.preflight(self.runtime, self.api, plan)
+        for entry in plan["entries"]:
+            self.assertFalse({"hasheous_id", "tgdb_id", "hasheous_metadata"} & entry["patch"].keys())
+            self.assertEqual(set(entry["providers"]["excluded_identity_slots"]), {"hasheous", "tgdb"})
+            self.assertIn("igdb", entry["providers"]["slots"])
+            self.assertTrue(entry["files"])
+
     def test_scoped_edition_media_never_returns_to_base_on_repeat(self):
         card = self.api.value["cards"][self.card_id]
         owners = ["Game (USA)", "Game+ (USA)"]
@@ -636,6 +718,38 @@ class ImporterTest(unittest.TestCase):
             with Image.open(imp.normalized_cover(path)) as normalized:
                 self.assertEqual(normalized.size, size)
                 self.assertEqual(normalized.mode, "RGBA")
+
+    def test_catalog_ownership_is_loaded_before_plan_and_pins_lookup(self):
+        api = imp.API("http://catalog.test", "")
+        revision = "a" * 64
+        report = {
+            "schema_version": 1, "revision": revision,
+            "platforms": ["Example"],
+            "collisions": {"Example": [{
+                "field": "igdb_id", "id": 23,
+                "direct": ["platforms/Example/Owner"],
+                "derived": ["platforms/Example/Other"],
+                "owner": "platforms/Example/Owner",
+            }]},
+        }
+        query = {"platform": "Example", "inputs": []}
+        lookup = {"schema_version": 1, "inputs": [], "digest": "a" * 64}
+        with patch.object(api, "open", side_effect=[io.StringIO(json.dumps(report)), io.StringIO(json.dumps(lookup))]) as request:
+            with patch.object(imp, "load_provider_ownership") as legacy, patch.object(api, "capabilities", return_value={"provider_ownership": 1}):
+                imp.prepare_provider_ownership(self.runtime, api)
+                legacy.assert_not_called()
+            with patch.object(imp, "validate_lookup"):
+                api.lookup(query)
+        self.assertEqual(request.call_args_list[0].args, ("/v1/provider-ownership", {"platform": "Example"}))
+        self.assertEqual(request.call_args_list[1].args, ("/v1/lookup", {**query, "revision": revision}))
+        self.assertEqual(self.runtime.provider_ownership["Example"][("igdb_id", 23)], "platforms/Example/Owner")
+        self.assertNotIn("revision", query)
+
+    def test_old_catalog_requires_explicit_legacy_ownership(self):
+        api = imp.API("http://catalog.test", "")
+        with patch.object(api, "capabilities", return_value={}), patch.dict(imp.os.environ, {"ROMM_PROVIDER_OWNERSHIP": ""}):
+            with self.assertRaisesRegex(ValueError, "upgrade RomMeta"):
+                imp.prepare_provider_ownership(self.runtime, api)
 
     def test_platforms_cli_reads_romm_without_api_token_or_file_reads(self):
         out = io.StringIO()

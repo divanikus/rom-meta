@@ -13,12 +13,29 @@ import (
 // not candidates for automatic selection. References from all observations count.
 func GamelistMediaReferences(root *yaml.Node) (map[string]map[string]bool, error) {
 	result := map[string]map[string]bool{}
-	err := Mapping(Value(root, "sources"), func(source string, stanza *yaml.Node) error {
+	if err := addGamelistMedia(result, root); err != nil {
+		return nil, err
+	}
+	if Scalar(Value(root, "schema_version")) == "2" {
+		if err := Mapping(Value(root, "editions"), func(_ string, edition *yaml.Node) error {
+			return addGamelistMedia(result, edition)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func addGamelistMedia(result map[string]map[string]bool, owner *yaml.Node) error {
+	return Mapping(Value(owner, "sources"), func(source string, stanza *yaml.Node) error {
 		if !strings.HasPrefix(source, "gamelist.") {
 			return nil
 		}
-		paths := map[string]bool{}
-		result[source] = paths
+		paths := result[source]
+		if paths == nil {
+			paths = map[string]bool{}
+			result[source] = paths
+		}
 		return Sequence(Value(stanza, "matches"), func(match *yaml.Node) error {
 			return Mapping(Value(match, "media"), func(_ string, candidates *yaml.Node) error {
 				return Sequence(candidates, func(candidate *yaml.Node) error {
@@ -35,5 +52,4 @@ func GamelistMediaReferences(root *yaml.Node) (map[string]map[string]bool, error
 			})
 		})
 	})
-	return result, err
 }

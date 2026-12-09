@@ -63,11 +63,12 @@ type parentBundle struct {
 }
 type parentTarget struct {
 	Bundle  *parentBundle
+	Edition string
 	Release string
 }
 
 func (t parentTarget) key() string {
-	return t.Bundle.Platform + "\x00" + t.Bundle.Game + "\x00" + t.Release
+	return t.Bundle.Platform + "\x00" + t.Bundle.Game + "\x00" + t.Edition + "\x00" + t.Release
 }
 
 type baseFingerprint struct {
@@ -112,7 +113,7 @@ func catalogParents(o options, platforms []string) (*parentIndex, error) {
 			if err != nil {
 				return nil, err
 			}
-			fpfile, err := planFile(o.Catalog, filepath.Join("platforms", p, game.Name(), "fingerprints.yaml"), true)
+			fpfile, err := planFingerprints(o.Catalog, filepath.Join("platforms", p, game.Name(), "fingerprints.yaml"), gfile.data)
 			if os.IsNotExist(err) {
 				continue
 			}
@@ -138,8 +139,8 @@ func catalogParents(o options, platforms []string) (*parentIndex, error) {
 			if err = checkBundle(g, f); err != nil {
 				return nil, err
 			}
-			err = catalogyaml.Mapping(catalogyaml.Value(g.Root(), "releases"), func(name string, n *yaml.Node) error {
-				t := parentTarget{b, name}
+			err = eachRelease(g, func(edition, name string, n *yaml.Node) error {
+				t := parentTarget{b, edition, name}
 				add(t, name)
 				add(t, catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(n, "authority"), "entry_name")))
 				return nil
@@ -165,10 +166,14 @@ func catalogParents(o options, platforms []string) (*parentIndex, error) {
 				if release == "" {
 					return nil
 				}
-				t := parentTarget{b, release}
-				add(t, catalogyaml.Scalar(catalogyaml.Value(file, "name")))
+				t := parentTarget{b, catalogyaml.Scalar(catalogyaml.Value(n, "edition")), release}
+				if t.Edition == "" || hash.SHA1 != "" || hash.SHA256 != "" {
+					add(t, catalogyaml.Scalar(catalogyaml.Value(file, "name")))
+				}
 				add(t, catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(n, "source"), "entry_name")))
-				idx.Base = append(idx.Base, baseFingerprint{t, hash})
+				if hash.SHA1 != "" || hash.SHA256 != "" {
+					idx.Base = append(idx.Base, baseFingerprint{t, hash})
+				}
 				return nil
 			})
 			if err != nil {

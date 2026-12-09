@@ -101,7 +101,7 @@ func launchBoxVersionID(plan *Plan, r Record) string {
 	return launchBoxUUID(launchBoxPlatform(plan) + "\nversion:" + launchBoxAbsolute(plan, r))
 }
 func launchBoxPlayable(plan *Plan, r Record) bool {
-	return !r.Hidden && r.Status != "unsupported" && (!(systems[plan.System].Arcade || r.Catalog != nil || r.Representation == "romset-payload") || r.Status == "matched")
+	return !r.Hidden && playableRecord(plan, r)
 }
 func launchBoxKind(r Record) string {
 	if r.VariantInfo != nil && r.VariantInfo.Kind != "" {
@@ -201,7 +201,7 @@ func launchBoxVersionName(r Record) string {
 var launchBoxDiscRE = regexp.MustCompile(`(?i)\((?:disc|disk) ([1-9][0-9]*|[ivx]+)(?: of ([1-9][0-9]*|[ivx]+))?\)`)
 
 func launchBoxDiscKey(r Record) (string, int, int) {
-	if r.Status != "matched" || r.Game == "" || r.Variant != "" || len(r.Playlist) > 0 || r.TitleContext == nil || r.TitleContext.Disc == "" {
+	if r.Status != "matched" || r.Game == "" || r.Variant != "" || r.DiscCoverage != nil || len(r.Playlist) > 0 || r.TitleContext == nil || r.TitleContext.Disc == "" {
 		return "", 0, 0
 	}
 	ext := strings.ToLower(filepath.Ext(r.ROM))

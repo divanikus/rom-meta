@@ -21,6 +21,11 @@ import (
 )
 
 type Options struct {
+	igdbMaintenance  *igdb.Maintenance
+	reportRow        func(map[string]string) error
+	Edition          string
+	History          bool
+	CatalogRoot      string // Set only by RunRecorded, separate from runtime configuration and cache paths.
 	DataRoot         string
 	Types            []string
 	Sources          []string
@@ -116,7 +121,7 @@ func parallelFetchSupported(job Job) bool {
 }
 
 func runLaunchBox(options Options, progress taskprogress.Func) (launchbox.ImportResult, error) {
-	importOptions := launchbox.ImportOptions{VerifyPlatform: true, DataRoot: options.DataRoot, Platform: options.Platform, PlatformRegistry: options.PlatformRegistry, Apply: options.Apply, ForceOverwrite: options.ForceOverwrite, Progress: progress}
+	importOptions := launchbox.ImportOptions{VerifyPlatform: true, DataRoot: options.DataRoot, CatalogRoot: options.CatalogRoot, Platform: options.Platform, PlatformRegistry: options.PlatformRegistry, Apply: options.Apply, ForceOverwrite: options.ForceOverwrite, Progress: progress}
 	downloadURL := ""
 	config, err := store.LoadSources(options.DataRoot)
 	if err != nil {
@@ -161,7 +166,7 @@ func runLaunchBox(options Options, progress taskprogress.Func) (launchbox.Import
 }
 
 func runOpenVGDB(input Options, progress taskprogress.Func) (openvgdb.ImportResult, error) {
-	options := openvgdb.ImportOptions{VerifyPlatform: true, DataRoot: input.DataRoot, Platform: input.Platform, PlatformRegistry: input.PlatformRegistry, Apply: input.Apply, ForceOverwrite: input.ForceOverwrite, Progress: progress}
+	options := openvgdb.ImportOptions{VerifyPlatform: true, DataRoot: input.DataRoot, CatalogRoot: input.CatalogRoot, Platform: input.Platform, PlatformRegistry: input.PlatformRegistry, Apply: input.Apply, ForceOverwrite: input.ForceOverwrite, Progress: progress}
 	downloadURL := ""
 	needsSourceConfig := options.DBPath == "" || (options.Apply && downloadURL == "")
 	if needsSourceConfig {
@@ -215,12 +220,26 @@ func runOpenVGDB(input Options, progress taskprogress.Func) (openvgdb.ImportResu
 // Run executes one validated provider job. The caller owns catalog locking,
 // index batching and progress lifetime; no terminal or HTTP request is required.
 func Run(job Job, o Options, config store.SourcesConfig, progress taskprogress.Func) (any, error) {
+	if o.History && o.CatalogRoot == "" {
+		return nil, fmt.Errorf("recorded fetch requires an isolated catalog")
+	}
 	if !Supported(job) {
 		return nil, fmt.Errorf("fetch source %q does not support type %q yet", job.Source, job.Type)
 	}
 	if len(o.MediaTypes) > 0 && !(job.Source == "emumovies" && job.Type == "artwork") {
 		return nil, fmt.Errorf("--media-type is currently supported only for fetch --source emumovies --type artwork")
 	}
+	native, err := nativeScope(o)
+	if err != nil {
+		return nil, err
+	}
+	if native {
+		return runNative(job, o, config, progress, runProvider)
+	}
+	return runProvider(job, o, config, progress)
+}
+
+func runProvider(job Job, o Options, config store.SourcesConfig, progress taskprogress.Func) (any, error) {
 	concurrency := Concurrency(o, config, job)
 	metadataProgress := func(stage string, current, total, queries, matches int, item string) {
 		if stage == "" {
@@ -235,7 +254,7 @@ func Run(job Job, o Options, config store.SourcesConfig, progress taskprogress.F
 	case job.Source == "openvgdb" && job.Type == "metadata":
 		return runOpenVGDB(o, progress)
 	case job.Source == "igdb" && job.Type == "metadata":
-		result, err := igdb.Import(igdb.ImportOptions{VerifyPlatform: true, DataRoot: o.DataRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, ForceOverwrite: o.ForceOverwrite, Limit: o.Limit, RefreshRelations: o.RefreshRelations, RefreshLinks: o.RefreshLinks, LinkReview: o.LinkReview,
+		result, err := igdb.Import(igdb.ImportOptions{Maintenance: o.igdbMaintenance, VerifyPlatform: true, DataRoot: o.DataRoot, CatalogRoot: o.CatalogRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, ForceOverwrite: o.ForceOverwrite, Limit: o.Limit, RefreshRelations: o.RefreshRelations, RefreshLinks: o.RefreshLinks, LinkReview: o.LinkReview,
 			Progress: func(p igdb.ImportProgress) {
 				metadataProgress(p.Stage, p.Current, p.Total, p.Queries, p.Matches, p.Game)
 			}})
@@ -244,7 +263,7 @@ func Run(job Job, o Options, config store.SourcesConfig, progress taskprogress.F
 		}
 		return result, err
 	case job.Source == "screenscraper" && job.Type == "metadata":
-		result, err := screenscraper.Import(screenscraper.ImportOptions{VerifyPlatform: true, DataRoot: o.DataRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, ForceOverwrite: o.ForceOverwrite, Limit: o.Limit,
+		result, err := screenscraper.Import(screenscraper.ImportOptions{VerifyPlatform: true, DataRoot: o.DataRoot, CatalogRoot: o.CatalogRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, ForceOverwrite: o.ForceOverwrite, Limit: o.Limit,
 			Progress: func(p screenscraper.ImportProgress) {
 				metadataProgress(p.Stage, p.Current, p.Total, p.Queries, p.Matches, p.Game)
 			}})
@@ -253,7 +272,7 @@ func Run(job Job, o Options, config store.SourcesConfig, progress taskprogress.F
 		}
 		return result, err
 	case job.Source == "hasheous" && job.Type == "metadata":
-		result, err := hasheous.Import(hasheous.ImportOptions{DataRoot: o.DataRoot, Platform: o.Platform, Apply: o.Apply, ForceOverwrite: o.ForceOverwrite, SkipWithoutEvidence: job.Automatic, Limit: o.Limit, Concurrency: concurrency,
+		result, err := hasheous.Import(hasheous.ImportOptions{DataRoot: o.DataRoot, CatalogRoot: o.CatalogRoot, Platform: o.Platform, Apply: o.Apply, ForceOverwrite: o.ForceOverwrite, SkipWithoutEvidence: job.Automatic, Limit: o.Limit, Concurrency: concurrency,
 			Progress: func(p hasheous.ImportProgress) {
 				if p.Worker > 0 {
 					item := p.Game
@@ -274,13 +293,13 @@ func Run(job Job, o Options, config store.SourcesConfig, progress taskprogress.F
 		}
 		return result, err
 	case job.Source == "emumovies" && job.Type == "video":
-		result, err := emumovies.FetchVideo(emumovies.VideoOptions{DataRoot: o.DataRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, Limit: o.Limit, Concurrency: concurrency, PlanPath: o.PlanPath, PlanFormat: o.PlanFormat, Progress: progress})
+		result, err := emumovies.FetchVideo(emumovies.VideoOptions{ReportRow: o.reportRow, DataRoot: o.DataRoot, CatalogRoot: o.CatalogRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, Limit: o.Limit, Concurrency: concurrency, PlanPath: o.PlanPath, PlanFormat: o.PlanFormat, Progress: progress})
 		return result, missingMediaPlatform(o.Platform, result.SkippedPlatforms, err)
 	case job.Source == "emumovies" && job.Type == "artwork":
-		result, err := emumovies.FetchArtwork(emumovies.ArtworkOptions{DataRoot: o.DataRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, MediaTypes: o.MediaTypes, Limit: o.Limit, Concurrency: concurrency, PlanPath: o.PlanPath, PlanFormat: o.PlanFormat, Progress: progress})
+		result, err := emumovies.FetchArtwork(emumovies.ArtworkOptions{DataRoot: o.DataRoot, CatalogRoot: o.CatalogRoot, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, MediaTypes: o.MediaTypes, Limit: o.Limit, Concurrency: concurrency, PlanPath: o.PlanPath, PlanFormat: o.PlanFormat, Progress: progress})
 		return result, missingMediaPlatform(o.Platform, result.SkippedPlatforms, err)
 	default:
 		notes := map[string]string{"openvgdb": "OpenVGDB", "launchbox": "LaunchBox Games Database", "igdb": "IGDB", "screenscraper": "ScreenScraper"}
-		return sourceassets.Fetch(sourceassets.Options{DataRoot: o.DataRoot, Source: job.Source, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, Limit: o.Limit, Concurrency: concurrency, PlanPath: o.PlanPath, PlanFormat: o.PlanFormat, PolicyScope: "review", PolicyNote: "Imported from " + notes[job.Source] + " media URLs; verify rights before sharing.", Progress: progress})
+		return sourceassets.Fetch(sourceassets.Options{ReportRow: o.reportRow, DataRoot: o.DataRoot, CatalogRoot: o.CatalogRoot, Source: job.Source, Platform: o.Platform, PlatformRegistry: o.PlatformRegistry, Apply: o.Apply, Limit: o.Limit, Concurrency: concurrency, PlanPath: o.PlanPath, PlanFormat: o.PlanFormat, PolicyScope: "review", PolicyNote: "Imported from " + notes[job.Source] + " media URLs; verify rights before sharing.", Progress: progress})
 	}
 }

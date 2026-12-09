@@ -146,6 +146,8 @@
 .catalog-editor-bar #catalog-editor-status:empty{display:none}.catalog-editor-bar input,.catalog-editor-bar select{padding:8px}.catalog-editor-bar p{line-height:1.5}.catalog-raw-editor .sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 
 /* Editing reuses the cover, facts and description positions of the card. */
+.catalog-editor-bar .catalog-card-history{display:flex;flex-direction:row;align-items:center;gap:7px;cursor:pointer;color:var(--text)}
+.catalog-editor-bar .catalog-card-history input{width:auto;flex:none;margin:0;padding:0;accent-color:var(--accent)}
 .catalog-editor-top{display:flex;align-items:center;justify-content:space-between;gap:10px}.catalog-editor-top>strong{color:var(--accent)}.catalog-editor-bar{padding:10px 12px;border-radius:5px;gap:8px}.catalog-editor-top .catalog-inline-actions{gap:6px}
 .catalog-source-tabs{flex-wrap:nowrap;overflow-x:auto;gap:16px;min-width:0}.catalog-source-tabs button{flex-shrink:0;border:0;border-radius:0;border-bottom:2px solid transparent;padding:6px 0;background:transparent}.catalog-source-tabs .active{background:transparent;border-bottom-color:var(--accent);color:var(--accent)}.catalog-source-tabs #catalog-new-source{color:var(--accent)}
 .catalog-editor-bar .catalog-edit-context{font-size:11px;color:var(--muted);line-height:1.45}.catalog-editor-bar #catalog-editor-status{font-size:12px;color:var(--warn)}.catalog-record-choice select{padding:5px;max-width:100%}
@@ -201,3 +203,18 @@
 .catalog-action-space{flex:1}
 .catalog-review-actions #catalog-keep-separate{border-color:var(--muted);color:var(--text)}
 @media(max-width:850px){.catalog-review-top{flex-wrap:wrap;gap:10px}.catalog-review-progress{order:-1;flex-basis:100%}.catalog-review-top>button:last-child{margin-left:auto}.is-review .catalog-comparison{grid-template-columns:1fr;overflow:auto;display:block}.is-review .catalog-candidates{max-height:55vh;min-height:260px}.is-review .catalog-result{margin-top:12px;overflow:visible}.catalog-action-space{display:none}.catalog-review-actions{gap:8px}.catalog-review-actions button{flex:1;font-size:12px;padding:8px}.catalog-dialog.is-review .catalog-content{padding:12px}}
+.register-new-group,.register-disc-actions,.register-disc-alternative{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.register-new-group input,.register-disc-alternative label{flex:1 1 170px;min-width:0}
+.register-new-group{max-width:520px}
+.register-edition,.register-disc-slots,.register-disc-set,.register-disc-alternatives{display:grid;gap:12px;min-width:0}
+.register-edition{border-top:1px solid var(--line);padding-top:18px}
+.register-edition>.register-heading,.register-disc-set .register-heading,.register-disc-set h4{margin:0}
+.register-edition>button,.register-disc-set>button,.register-disc-alternatives>button{justify-self:start}
+.register-disc-set{margin-top:16px}
+.register-disc-slot{border-left:3px solid var(--accent);padding:12px;background:var(--panel);min-width:0}
+.register-disc-slot>.register-fields,.register-disc-alternatives,.register-disc-alternative{margin-top:12px}
+.register-disc-slot label.register-disc-optional{display:flex;flex-direction:row;align-items:center;gap:8px}
+.register-disc-optional input[type="checkbox"]{width:auto;margin:0;accent-color:var(--accent)}
+.register-disc-actions .tab-button{font-size:12px}
+.register-edition h3,.register-editor h4{overflow-wrap:anywhere;min-width:0}
+@container card (max-width:600px){.register-new-group{max-width:100%;width:100%}.register-disc-slot{padding:10px}}

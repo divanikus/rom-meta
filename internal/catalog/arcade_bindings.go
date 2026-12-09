@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 )
 
@@ -79,6 +80,11 @@ func validateArcadeBindings(root string, issues *[]Issue) {
 			addIssue(root, issues, bindingPath, "missing sets mapping")
 			continue
 		}
+		// Resolve every set before checking components. One card can have
+		// fingerprints for several sets, in any order.
+		type target struct{ card, edition, release string }
+		targets := make(map[string]target, len(sets.Content)/2)
+		var cards []string
 		checked := map[string]bool{}
 		err = catalogyaml.Mapping(sets, func(name string, node *yaml.Node) error {
 			platform := catalogyaml.Scalar(catalogyaml.Value(node, "platform"))
@@ -94,9 +100,14 @@ func validateArcadeBindings(root string, issues *[]Issue) {
 				addIssue(root, issues, bindingPath, err.Error())
 				return nil
 			}
-			releaseNode := catalogyaml.Value(catalogyaml.Value(game, "releases"), release)
-			if releaseNode == nil {
-				addIssue(root, issues, bindingPath, fmt.Sprintf("%s refers to unknown release %s", name, release))
+			card := platform + "/" + folder
+			edition, releaseNode, e := arcadeRelease(game, node, release)
+			if e != nil {
+				addIssue(root, issues, bindingPath, fmt.Sprintf("%s refers to %v", name, e))
+			} else if _, exists := targets[name]; exists {
+				addIssue(root, issues, bindingPath, "duplicate set binding: "+name)
+			} else {
+				targets[name] = target{card, edition, release}
 			}
 			hardware := catalogyaml.Scalar(catalogyaml.Value(node, "hardware"))
 			if hardware != "" && (!strings.HasPrefix(hardware, "Arcade - ") || !safeArcadeComponent(hardware)) {
@@ -121,18 +132,24 @@ func validateArcadeBindings(root string, issues *[]Issue) {
 				catalogyaml.Scalar(catalogyaml.Value(mame, "hardware")) != hardware {
 				addIssue(root, issues, bindingPath, "release hardware disagrees with snapshot binding: "+name)
 			}
-			card := platform + "/" + folder
-			if checked[card] {
-				return nil
+			if !checked[card] {
+				cards = append(cards, card)
+				checked[card] = true
 			}
-			checked[card] = true
-			fpPath := filepath.Join(filepath.Dir(gamePath), "fingerprints.yaml")
+			return nil
+		})
+		if err != nil {
+			addIssue(root, issues, bindingPath, err.Error())
+			continue
+		}
+		for _, card := range cards {
+			fpPath := filepath.Join(root, "platforms", card, "fingerprints.yaml")
 			fp, err := readArcadeDocument(fpPath)
 			if err != nil {
 				addIssue(root, issues, fpPath, err.Error())
-				return nil
+				continue
 			}
-			return catalogyaml.Sequence(catalogyaml.Value(fp, "items"), func(item *yaml.Node) error {
+			err = catalogyaml.Sequence(catalogyaml.Value(fp, "items"), func(item *yaml.Node) error {
 				src := catalogyaml.Value(item, "source")
 				id := catalogyaml.Scalar(catalogyaml.Value(src, "snapshot"))
 				if id == "" {
@@ -149,10 +166,10 @@ func validateArcadeBindings(root string, issues *[]Issue) {
 					return nil
 				}
 				entry := catalogyaml.Scalar(catalogyaml.Value(src, "entry_name"))
-				target := catalogyaml.Value(sets, entry)
-				if target == nil || catalogyaml.Scalar(catalogyaml.Value(target, "platform")) != platform ||
-					catalogyaml.Scalar(catalogyaml.Value(target, "game")) != folder ||
-					catalogyaml.Scalar(catalogyaml.Value(target, "release")) != catalogyaml.Scalar(catalogyaml.Value(item, "release")) {
+				want, ok := targets[entry]
+				if !ok || want.card != card ||
+					want.edition != catalogyaml.Scalar(catalogyaml.Value(item, "edition")) ||
+					want.release != catalogyaml.Scalar(catalogyaml.Value(item, "release")) {
 					addIssue(root, issues, fpPath, "fingerprint disagrees with snapshot binding: "+entry)
 				}
 				kind := catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(item, "file"), "kind"))
@@ -161,12 +178,59 @@ func validateArcadeBindings(root string, issues *[]Issue) {
 				}
 				return nil
 			})
-		})
-		if err != nil {
-			addIssue(root, issues, bindingPath, err.Error())
+			if err != nil {
+				addIssue(root, issues, fpPath, err.Error())
+			}
 		}
 	}
 }
+
+// Older snapshots name only a release. The key must identify exactly one
+// edition even when a default edition exists. Never rewrite a saved binding.
+func arcadeRelease(game, binding *yaml.Node, key string) (string, *yaml.Node, error) {
+	version, err := catalogschema.ExplicitNodeVersion(game)
+	if err != nil {
+		return "", nil, err
+	}
+	scope := catalogyaml.Value(binding, "edition")
+	edition := catalogyaml.Scalar(scope)
+	var release *yaml.Node
+	if version != 2 {
+		if scope != nil {
+			return "", nil, fmt.Errorf("an edition on a v1 card")
+		}
+		release = catalogyaml.Value(catalogyaml.Value(game, "releases"), key)
+	} else {
+		if catalogyaml.Value(game, "addon_for") != nil {
+			return "", nil, fmt.Errorf("an inventory-only add-on")
+		}
+		if scope != nil && strings.TrimSpace(edition) == "" {
+			return "", nil, fmt.Errorf("an invalid edition")
+		}
+		err = catalogyaml.Mapping(catalogyaml.Value(game, "editions"), func(name string, node *yaml.Node) error {
+			if scope != nil && name != edition {
+				return nil
+			}
+			r := catalogyaml.Value(catalogyaml.Value(node, "releases"), key)
+			if r == nil {
+				return nil
+			}
+			if release != nil {
+				return fmt.Errorf("ambiguous release %s, specify an edition", key)
+			}
+			edition, release = name, r
+			return nil
+		})
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if release == nil {
+		return "", nil, fmt.Errorf("unknown release %s", key)
+	}
+	return edition, release, nil
+}
+
 func safeArcadeComponent(name string) bool {
 	return name != "" && name != "." && name != ".." && isSafePathName(name) && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
 }

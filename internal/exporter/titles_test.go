@@ -244,19 +244,36 @@ releases:
 }
 
 func TestOriginalGameTitleUsesTheMetadataEdition(t *testing.T) {
-	raw := []byte("title: Main card\nreleases:\n  Original Name (Japan) (Rev 1): {regions: [Japan]}\n  Another (Europe): {title: Regional Name, regions: [Europe]}\n")
-	for _, tc := range []struct{ release, want string }{
-		{"Original Name (Japan) (Rev 1)", "Original Name"},
-		{"Another (Europe)", "Regional Name"},
-		{"", "Main card"},
+	doc, err := catalogyaml.Parse([]byte(`title: Main card
+releases:
+  Original Name (Japan) (Rev 1): {regions: [Japan]}
+  Original Name (Japan) (1M): {regions: [Japan], title: Original Name}
+  Another Name (The Long Night) (Japan) (Disc 1) (7M, 9M, 10M): {regions: [Japan]}
+  Another (Europe): {title: Regional Name (6M), authority: {entry_name: Another (Europe) (6M)}}
+  Final (Europe) (1M, Nightfall): {}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		release, want string
+		mastering     []string
+	}{
+		{"Original Name (Japan) (Rev 1)", "Original Name", nil},
+		{"Original Name (Japan) (1M)", "Original Name", []string{"1M"}},
+		{"Another Name (The Long Night) (Japan) (Disc 1) (7M, 9M, 10M)", "Another Name (The Long Night)", []string{"7M", "9M", "10M"}},
+		{"Another (Europe)", "Regional Name (6M)", []string{"6M"}},
+		{"Final (Europe) (1M, Nightfall)", "Final (1M, Nightfall)", nil},
+		{"", "Main card", nil},
 	} {
-		title, err := OriginalGameTitle(raw, tc.release)
-		if err != nil || title != tc.want {
-			t.Fatalf("%q: %q, %v", tc.release, title, err)
+		title, mastering := OriginalGameDisplay(doc.Root(), tc.release)
+		if title != tc.want || !reflect.DeepEqual(mastering, tc.mastering) {
+			t.Fatalf("%q: heading %q, mastering %v", tc.release, title, mastering)
 		}
 	}
-	if _, err := OriginalGameTitle(raw, "Missing"); err == nil {
-		t.Fatal("accepted absent original release")
+	const release = "Original Name (Japan) (1M)"
+	if got := releaseTitleContext(doc.Root(), release); got.Regional != "Original Name (1M)" || got.Release != release {
+		t.Fatalf("ordinary export title or release changed: %+v", got)
 	}
 }
 

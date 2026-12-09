@@ -4,6 +4,11 @@ Examples use Game Gear; substitute your paths/platform. Keep catalog, source ROM
 and output separate. The normal workflow needs no server, local API token or
 manual hash/review plan. Use `rom-meta help <command>` or `--help` for flags.
 
+New platforms use [schema 2](catalog-v2.md#import-and-refresh-an-isolated-v2-platform).
+Refresh keeps the platform's existing schema. For a new legacy platform,
+pass `--schema 1` on both preview and apply. A conflicting explicit version
+stops import. Use catalog migration to convert an existing platform.
+
 ## 1. Initialize and import a DAT
 
 ```shell
@@ -18,6 +23,52 @@ multi-DAT archives or `--platform` when detection needs a name. Logiqx XML from 
 conversion to XML first. Import previews
 changes; `--apply` writes release/checksum records, preserving existing metadata/
 media. It does not copy ROMs. Unresolved identities stop mutation with a report.
+
+To make an ordinary DAT import reversible, add `--history` to both commands.
+Recording is off by default. This works for a new platform and for a refresh.
+
+```shell
+rom-meta dat import "<platform.dat-or-zip>" --data-root "<catalog>" --history
+rom-meta dat import "<platform.dat-or-zip>" --data-root "<catalog>" --history --apply
+```
+
+Review the changed bytes, new and reused recovery data, staging size, estimated
+peak space and elapsed time. Apply reads the current inputs again. Save the
+printed transaction ID for [history and undo](catalog-backups.md). Undoing
+creation removes the platform only if the reviewed state is still safe to
+reverse. Unchanged imports create no transaction. The initial classified MAME
+snapshot import rejects `--history`.
+
+Optical DAT import previews inferred disc sets with their exact slot keys and
+review reasons. It applies clear additions alongside the release records.
+The rule uses explicit Disc/Disk numbers in original authority names and checks
+all known releases on the card after reconciliation. Two or more contiguous
+slots can form a set without a stated total. If a total is stated, every member
+must agree and the sequence must fill it. A name-based declaration describes
+catalog membership. Dump verification and installation status remain separate.
+
+Each edition retains all non-number qualifiers, including region, revision,
+mastering and content labels. The planner holds gaps, conflicting declarations,
+ambiguous numbering, uncertain roles and candidates split across cards. It
+preserves saved sets and reports discrepancies when the incoming DAT omits known
+members. Review items for disc sets allow independent additions to proceed.
+
+On v1, backfill uses the same planner and existing release authority names. Redump
+platforms and platforms with `rom_layout: optical` are eligible. When the
+platform has no authority header, backfill can use explicit Redump release
+authority. Arcade dependencies and ordinary cartridge DATs are outside this
+scope. Omit `--platform` to visit the library one platform at a time.
+
+```shell
+rom-meta dat disc-sets --data-root "<catalog>" --platform "<optical platform>"
+rom-meta dat disc-sets --data-root "<catalog>" --apply
+```
+
+For reversible backfill, add `--history` to `dat disc-sets` on preview and
+apply. Use the same platform selection on both runs. Each changed platform
+gets its own transaction ID. If a later platform fails, earlier transactions
+remain available for review and undo. Sets inferred during DAT import belong
+to that import's transaction.
 
 For the browser alternative, run `rom-meta serve --data-root "<catalog>" --edit`
 after initialization. **Import DAT** uploads the file, prepares the same import
@@ -45,6 +96,11 @@ configure credentials for providers that need them. Use `--type artwork` or
 `--type video` for media. Missing matches remain gaps, not guessed identities or
 reasons for bulk overwrite.
 
+For [reversible fetch](fetch.md#reversible-fetch), add `--history` to both
+commands and specify one exact platform directory. Its preview runs offline
+and estimates staging space. Each changed provider task creates one history
+entry on apply. Quota use, caches and reports stay outside undo.
+
 ## 3. Fold duplicate regional cards with explicit review
 
 ```shell
@@ -57,6 +113,12 @@ choices: `yes` merges; `no` saves rejection of that evidence; `skip`/Enter defer
 `quit` stops. Writes print backup/recovery paths. No candidates is valid: DAT
 import may already group the releases. `--apply` is a separate automatic bulk path
 that still respects held conflicts. Distinct products must remain separate.
+
+Add `--history` to a non-interactive `catalog fold` or `catalog split`
+preview to estimate recovery data and peak space for each staged platform.
+Include it again with `--apply` to record the changes. A split preview with
+`--details` includes these figures under `history_cost`. Interactive fold
+records the choices you accept when `--history` is set.
 
 Partitions, release reassignment and explicit primaries use advanced reviewed
 JSON plans. They are not required for ordinary whole-group fold. Source aliases

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"rommeta/internal/catalogrules"
 	"rommeta/internal/regions"
 )
 
@@ -45,7 +46,7 @@ func (p Profile) Key() string {
 }
 
 var qualifier = regexp.MustCompile(`\s*[([]([^()\[\]]*)[)\]]\s*$`)
-var technical = regexp.MustCompile(`(?i)^(rev(ision)?[ ._-]*[a-z0-9.]+|v[0-9][a-z0-9.]*|disc [0-9]+( of [0-9]+)?|disk [0-9]+|side [ab]|layer [0-9]+|[0-9x]{4}-[0-9x]{2}-[0-9x]{2}|[a-z]{4}[-_ ]?[0-9]{5}|[!])$`)
+var technical = regexp.MustCompile(`(?i)^(rev(ision)?[ ._-]*[a-z0-9.]+|v[0-9][a-z0-9.]*|side [ab]|layer [0-9]+|[0-9x]{4}-[0-9x]{2}-[0-9x]{2}|[a-z]{4}[-_ ]?[0-9]{5}|[!])$`)
 
 // Conventional release/mastering labels identify versions of the same product.
 // Keep these exact: unknown labels and commercial editions remain boundaries.
@@ -237,7 +238,8 @@ func Analyze(name string, tags ...string) (string, Profile) {
 }
 
 func neutral(field string) bool {
-	if technical.MatchString(field) || releaseVersion.MatchString(field) {
+	_, _, numberedDisc := catalogrules.DiscQualifier(field)
+	if numberedDisc || technical.MatchString(field) || releaseVersion.MatchString(field) {
 		return true
 	}
 	if place, ok := strings.CutPrefix(strings.ToLower(field), "made in "); ok {

@@ -11,7 +11,13 @@ normal RomM import remain unchanged and fill-only.
 Keep the review outside Git, for example `<data-root>/.rommeta/reviews/links.json`.
 Use a canonical physical platform name and the official expected platform ID.
 Each `game` is the relative card directory; `expected_sha256` is the current
-`game.yaml` SHA256. A review has 1 to 500 unique cards, all from that platform.
+`game.yaml` SHA256. A review has 1 to 500 entries on that platform.
+
+For schema 2, use `"schema_version": 2` and add `"edition": "plus"` to
+each entry, substituting the exact edition key. Each game/edition pair
+must be unique. Two editions of one card use the same hash of the full
+original file. The optional CLI `--edition` filter must agree with every
+entry. Use this original schema 1 format for a legacy platform only.
 
 ```json
 {
@@ -33,7 +39,7 @@ Each `game` is the relative card directory; `expected_sha256` is the current
 
 Actions are `confirm` (retain ID), `replace` (also requires the explicitly reviewed
 `to_id`) and `suppress` (no verified target; do not guess). `from_id` must agree
-with every nonempty Hasheous IGDB reference in the card. Conflicting own IGDB
+with every nonempty Hasheous IGDB reference visible in the selected scope. Conflicting own IGDB
 snapshots remain protected. Evidence is a public HTTPS page, never a token URL.
 For Windows, `(Get-FileHash -Algorithm SHA256 -LiteralPath $gameYaml).Hash.ToLower()`
 computes the input hash; Linux `sha256sum` is equivalent.
@@ -54,9 +60,14 @@ write its private token/query cache, but does not change catalog YAML. Read its
 card/action/old/new/slug table. The distinct link cache cannot replace a full
 metadata response. The second command validates every source hash and all target
 ID/name/slug/page/platform pairs before the first atomic source write. Back up
-selected YAML files before apply. This is resumable per-file mutation, not a
-multi-file transaction. A partial failure reports an error and needs a fresh review
-for remaining changed inputs.
+selected YAML files before apply. Legacy writes are resumable per file.
+A partial failure needs a fresh review for remaining changed inputs.
+Schema 2 stages the platform and publishes validated changes together.
+New links and manual decisions belong to the named edition. A review
+cannot change an IGDB snapshot inherited from the game or a release.
+The edition inherits other manual fields from the game. Edition-level
+IGDB decisions take precedence for the same `from_id`. Inherited decisions
+stay in the game block.
 
 Saved matches contain only ID/title/slug/page/platform names/IDs and
 `capture: identity-links`. A previous `not_found` status becomes `identity_only`;
@@ -65,7 +76,7 @@ release or payload verification is inferred from an ID lookup. `replace`/`suppre
 are durable curated `manual.provider_references.igdb` decisions with source
 `hasheous`, old/new IDs, reason and evidence; raw Hasheous snapshots/signatures
 stay intact. The mapper retains those rejected foreign IDs as reference-only
-provenance instead of injecting them again. See ADR 0092.
+provenance instead of injecting them again.
 
 Repeat the exact command after success: identical completed links/decisions are
 pure no-ops, without querying IGDB, even though the original before-SHA is stale.

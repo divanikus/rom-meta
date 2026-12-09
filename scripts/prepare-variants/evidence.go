@@ -37,7 +37,7 @@ func checkBaseEvidence(fp *catalogyaml.Document, e entry) error {
 		}
 		matched := false
 		err := catalogyaml.Sequence(items, func(item *yaml.Node) error {
-			if catalogyaml.Scalar(catalogyaml.Value(item, "release")) != e.Variant.BasedOn {
+			if catalogyaml.Scalar(catalogyaml.Value(item, "edition")) != e.Variant.Edition || catalogyaml.Scalar(catalogyaml.Value(item, "release")) != e.Variant.BasedOn {
 				return nil
 			}
 			file := catalogyaml.Value(item, "file")
@@ -82,7 +82,10 @@ func checkOwnership(bundles map[string]*bundle) error {
 		}
 		err := catalogyaml.Sequence(items, func(item *yaml.Node) error {
 			v := catalogyaml.Scalar(catalogyaml.Value(item, "variant"))
-			owner := key + "\x00release:" + catalogyaml.Scalar(catalogyaml.Value(item, "release"))
+			owner := key + "\x00release:" + catalogyaml.Scalar(catalogyaml.Value(item, "edition")) + "\x00" + catalogyaml.Scalar(catalogyaml.Value(item, "release"))
+			if d := catalogyaml.Scalar(catalogyaml.Value(item, "disc")); d != "" {
+				owner = key + "\x00disc:" + d
+			}
 			if v != "" {
 				owner = key + "\x00variant:" + v
 			}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"rommeta/internal/catalogfstest"
+	"rommeta/internal/catalogrules"
 	"rommeta/internal/catalogyaml"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func TestQualifiedCHDExportsKeepObservedEditionsAndDiscSets(t *testing.T) {
 							name += suffix + " (1996-02-05)"
 						}
 						doc += fmt.Sprintf("  %s: {regions: [%s], developer: '%s disc %d%s'}\n", name, region, region, n, suffix)
-						observed := fmt.Sprintf("Game (%s) (Disc %s)%s.chd", region, romanDisc(n), suffix)
+						observed := fmt.Sprintf("Game (%s) (Disc %s)%s.chd", region, catalogrules.RomanDisc(n), suffix)
 						put(t, filepath.Join(o.ROMRoot, observed), data)
 					}
 				}
@@ -161,7 +162,7 @@ func TestQualifiedAliasesSurviveLookupCacheAndConsumerRemainsStrict(t *testing.T
 			t.Fatalf("not testing persisted summary: %+v", consumer.IndexStats)
 		}
 		strict := Record{ROM: "Other Name (En v2).chd", Status: "unmatched"}
-		if err = consumer.bindDiscName(&strict); err != nil || strict.Status != "unmatched" {
+		if err = consumer.bindDiscName(&strict, true); err != nil || strict.Status != "unmatched" {
 			t.Fatalf("consumer acquired weak association: %+v %v", strict, err)
 		}
 	}

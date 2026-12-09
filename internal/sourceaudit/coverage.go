@@ -232,21 +232,19 @@ func walkCatalogGames(dataRoot, platformFilter, stage string, progress taskprogr
 		if err != nil {
 			return 0, 0, err
 		}
-		selectedPlatforms = append(selectedPlatforms, platformEntry{name: platform.Name(), path: platformPath, entries: entries})
+		cards := entries[:0]
 		for _, entry := range entries {
-			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") || catalogrules.IsIgnoredGameFolder(entry.Name()) {
-				continue
+			if catalogfs.IsCardDir(platformPath, entry) && !catalogrules.IsIgnoredGameFolder(entry.Name()) {
+				cards = append(cards, entry)
 			}
-			totalGames++
 		}
+		selectedPlatforms = append(selectedPlatforms, platformEntry{name: platform.Name(), path: platformPath, entries: cards})
+		totalGames += len(cards)
 	}
 
 	current := 0
 	for _, platform := range selectedPlatforms {
 		for _, entry := range platform.entries {
-			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") || catalogrules.IsIgnoredGameFolder(entry.Name()) {
-				continue
-			}
 			current++
 			label := platform.name + " / " + entry.Name()
 			progress.Update(stage, current, totalGames, label)

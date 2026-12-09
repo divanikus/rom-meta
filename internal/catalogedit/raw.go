@@ -11,6 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogmodel"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/curation"
 )
@@ -38,8 +40,21 @@ func ValidateRaw(text string) ([]byte, error) {
 	if title == nil || title.Tag != "!!str" || strings.TrimSpace(title.Value) == "" {
 		return nil, fmt.Errorf("title must be nonempty text")
 	}
-	if version := catalogyaml.Value(root, "schema_version"); version != nil && (version.Tag != "!!int" || version.Value != "1") {
-		return nil, fmt.Errorf("schema_version must be 1")
+	v, err := catalogschema.ExplicitNodeVersion(root)
+	if err != nil {
+		return nil, err
+	}
+	if v == 2 {
+		if _, err := catalogmodel.Decode("", []byte(text), nil); err != nil {
+			return nil, fmt.Errorf("schema_version 2: %w", err)
+		}
+		if err := nativeFields(root); err != nil {
+			return nil, err
+		}
+		return []byte(text), nil
+	}
+	if err := catalogschema.RequireV1Node(root); err != nil {
+		return nil, err
 	}
 	if platform := catalogyaml.Value(root, "platform"); platform != nil && platform.Tag != "!!str" {
 		return nil, fmt.Errorf("platform must be text")
@@ -79,6 +94,9 @@ func ValidateRaw(text string) ([]byte, error) {
 	}
 	if n := catalogyaml.Value(root, "default_release"); n != nil && (n.Tag != "!!str" || catalogyaml.Value(releases, n.Value) == nil) {
 		return nil, fmt.Errorf("default_release must name an existing release")
+	}
+	if _, err = catalogyaml.DiscSets(root); err != nil {
+		return nil, err
 	}
 	if _, err = catalogyaml.Variants(root); err != nil {
 		return nil, err
@@ -156,11 +174,18 @@ func validateRawNode(n *yaml.Node, path string, depth int) error {
 // CheckRawReferences validates whole-card edits and optional paired-document
 // drafts. Ordinary source-field edits retain their existing behavior.
 func CheckRawReferences(root, platform, folder string, edits []Edit, data []byte, suppliedFingerprints ...[]byte) error {
+	return checkRawReferences(root, root, platform, folder, edits, data, suppliedFingerprints...)
+}
+func checkRawReferences(root, registryRoot, platform, folder string, edits []Edit, data []byte, suppliedFingerprints ...[]byte) error {
 	raw := false
 	for _, e := range edits {
 		raw = raw || e.Target.Kind == "raw"
 	}
-	if !raw && len(suppliedFingerprints) == 0 {
+	v, err := catalogschema.Version(data)
+	if err != nil {
+		return err
+	}
+	if !raw && len(suppliedFingerprints) == 0 && v != 2 {
 		return nil
 	}
 	path, err := GamePath(root, platform, folder)
@@ -174,13 +199,20 @@ func CheckRawReferences(root, platform, folder string, edits []Edit, data []byte
 	if err != nil {
 		return err
 	}
-	registry, err := curation.Load(root)
+	registry, err := curation.Load(registryRoot)
 	if err != nil {
 		return err
 	}
 	old, err := catalogfs.ReadFile(filepath.Join(path, "game.yaml"))
 	if err != nil {
 		return err
+	}
+	oldVersion, err := catalogschema.Version(old)
+	if err != nil {
+		return err
+	}
+	if oldVersion != v {
+		return fmt.Errorf("schema_version cannot change in the editor")
 	}
 	oldDoc, err := catalogyaml.Parse(old)
 	if err != nil {
@@ -200,11 +232,11 @@ func CheckRawReferences(root, platform, folder string, edits []Edit, data []byte
 	} else {
 		fp, err = catalogfs.ReadFile(filepath.Join(path, "fingerprints.yaml"))
 	}
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	if v == 2 {
+		return checkNativeDraft(path, folder, data, fp, registry)
 	}
 	if len(fp) == 0 {
 		return nil

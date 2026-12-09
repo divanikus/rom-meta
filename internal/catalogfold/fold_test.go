@@ -350,6 +350,9 @@ func TestPlatformTransactionCommitSwapsCompletePlatform(t *testing.T) {
 	if second.backupPath == transaction.backupPath {
 		t.Fatal("successive fold reused the previous backup")
 	}
+	if second.published || second.backupPath != "" {
+		t.Fatal("no-op committed a second platform")
+	}
 	if got := readFoldFile(t, filepath.Join(transaction.backupPath, "Sonic", "game.yaml")); got != "title: Sonic\n" {
 		t.Fatalf("second fold changed the first backup: %q", got)
 	}
@@ -367,12 +370,20 @@ func TestPlatformTransactionBackupFailuresPreserveOriginal(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer transaction.abort()
+			writeFoldFile(t, filepath.Join(transaction.stagePath, "Game", "game.yaml"), "changed")
 			if failure == "backup root is a file" {
 				writeFoldFile(t, filepath.Join(root, "backups"), "existing file")
 			} else if err := os.Rename(transaction.stagePath, transaction.stagePath+"-unavailable"); err != nil {
 				t.Fatal(err)
 			}
-			if err := transaction.commit(true); err == nil {
+			if failure == "activation fails" {
+				// Exercise the actual swap failure after preflight, with no staged
+				// directory left to activate. The original must be moved back.
+				err = transaction.activate(filepath.Join(root, "rollback"), false)
+			} else {
+				err = transaction.commit(true)
+			}
+			if err == nil || transaction.published {
 				t.Fatal("expected commit failure")
 			}
 			if got := readFoldFile(t, original); got != "original" {

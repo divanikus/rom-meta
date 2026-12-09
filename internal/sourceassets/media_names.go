@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/taskprogress"
 )
 
@@ -73,6 +74,11 @@ func NameMedia(options MediaNamesOptions) (MediaNamesResult, error) {
 			if !legacy.Mode().IsRegular() || legacy.Size() == 0 {
 				result.Conflicts++
 				continue
+			}
+			if options.Apply {
+				if err := catalogschema.CheckCard(game.Path); err != nil {
+					return err
+				}
 			}
 			result.Changes = append(result.Changes, MediaNameChange{From: candidate.LegacyTarget, To: candidate.Target})
 		}

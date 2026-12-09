@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,23 @@ func discEdition(name string) (string, int, int) {
 	return strings.TrimSpace(discNumber.ReplaceAllString(name, "")), number, total
 }
 
+// observedDiscEdition distinguishes explicit Disc 0 from an unnumbered file.
+func observedDiscEdition(name string) (string, int, int) {
+	key, number, total := discEdition(name)
+	match := discNumber.FindStringIndex(name)
+	if match == nil {
+		return key, -1, total
+	}
+	role := " (Game Disc)"
+	if number == 0 {
+		role = " (Opening Disc)"
+	}
+	if strings.HasPrefix(name[match[1]:], role) {
+		key = strings.Replace(key, role, "", 1)
+	}
+	return key, number, total
+}
+
 func validCHDHeader(text string, size int64) bool {
 	h, err := hex.DecodeString(text)
 	if err != nil || len(h) != 124 || string(h[:8]) != "MComprHD" || binary.BigEndian.Uint32(h[8:12]) != 124 || binary.BigEndian.Uint32(h[12:16]) != 5 {
@@ -75,7 +93,19 @@ func ValidDiscObservation(rom string, size int64, d *DiscObservation) bool {
 		return false
 	}
 	var sum int64
-	edition := ""
+	var ordered []string
+	if d.Directory {
+		names := make([]string, len(d.Files))
+		for i, f := range d.Files {
+			names[i] = f.Name
+		}
+		ordered = orderedMembers(names)
+		if ordered != nil && !slices.Equal(names, ordered) {
+			return false
+		}
+	}
+	family := ""
+	start := 1
 	seen := map[string]bool{}
 	for i, f := range d.Files {
 		if !ValidInputPath(f.Name) || strings.Contains(f.Name, "/") || !strings.EqualFold(filepath.Ext(f.Name), ".chd") || f.Size <= 0 || f.Size > 32<<30 || f.MtimeNS <= 0 || seen[strings.ToLower(f.Name)] || !validCHDHeader(f.Header, f.Size) {
@@ -83,12 +113,22 @@ func ValidDiscObservation(rom string, size int64, d *DiscObservation) bool {
 		}
 		seen[strings.ToLower(f.Name)] = true
 		sum += f.Size
-		if d.Directory {
-			key, number, total := discEdition(f.Name)
-			if number != i+1 || (total != 0 && total != len(d.Files)) || (edition != "" && key != edition) {
+		if d.Directory && ordered == nil {
+			tag := discNumber.FindStringIndex(f.Name)
+			if tag == nil {
 				return false
 			}
-			edition = key
+			key := f.Name[:tag[0]]
+			_, number, total := discEdition(f.Name)
+			if i == 0 {
+				family = key
+				if number == 0 {
+					start = 0
+				}
+			}
+			if number != i+start || (total != 0 && total != len(d.Files)) || key != family {
+				return false
+			}
 		}
 	}
 	return sum == size
@@ -133,14 +173,18 @@ func observeDisc(root, system, rom string) (ObservedInput, error) {
 			}
 			names = append(names, entry.Name())
 		}
-		sort.Slice(names, func(i, j int) bool {
-			_, a, _ := discEdition(names[i])
-			_, b, _ := discEdition(names[j])
-			if a == b {
-				return names[i] < names[j]
-			}
-			return a < b
-		})
+		if ordered := orderedMembers(names); ordered != nil {
+			names = ordered
+		} else {
+			sort.Slice(names, func(i, j int) bool {
+				_, a, _ := discEdition(names[i])
+				_, b, _ := discEdition(names[j])
+				if a == b {
+					return names[i] < names[j]
+				}
+				return a < b
+			})
+		}
 	}
 	if len(names) == 0 || len(names) > 32 {
 		return result, fmt.Errorf("CHD input must contain 1..32 discs")
@@ -181,9 +225,24 @@ func (resolver *LookupResolver) bindDisc(input ObservedInput, allowGame bool) (R
 		record.Reason = "CHD metadata requires explicit game_binding; no DAT verification is available"
 		return record, nil
 	}
+	if holdAddon(resolver.index, &record) {
+		return record, nil
+	}
 	matched, err := bindVariantCHD(resolver.Catalog.Root, resolver.index, &record, resolver.Catalog.Profile, resolver.Platform.System)
-	if err != nil || matched {
+	if err != nil {
 		return record, err
+	}
+	if !input.Disc.Directory {
+		record, err = compareSingleDisc(resolver.Catalog.Root, resolver.index, record, resolver.Catalog.Profile, resolver.Platform.System)
+		if err != nil || record.DiscCoverage != nil || record.Status == "ambiguous" {
+			return discMetadataBinding(record), err
+		}
+	}
+	if matched {
+		return record, nil
+	}
+	if resolver.index != nil && resolver.index.native != nil && !input.Disc.Directory && nativeSuggestions(resolver.Catalog.Root, resolver.index, &record) {
+		return record, nil
 	}
 	if translationInput(&record) {
 		record.Reason = "translated CHD identity is deferred"
@@ -196,10 +255,28 @@ func (resolver *LookupResolver) bindDisc(input ObservedInput, allowGame bool) (R
 		}
 	}
 
+	if input.Disc.Directory {
+		names := make([]string, 0, len(input.Disc.Files))
+		for _, file := range input.Disc.Files {
+			names = append(names, catalogMemberName(file.Name))
+		}
+		if handled, err := resolver.bindDeclaredDiscSet(&record, names); handled || err != nil {
+			return discMetadataBinding(record), err
+		}
+		// A name-based fallback still needs matching edition qualifiers. Only
+		// prepared variant identities or a declared set may differ after the disc number.
+		edition, _, _ := observedDiscEdition(input.Disc.Files[0].Name)
+		for _, file := range input.Disc.Files[1:] {
+			if other, _, _ := observedDiscEdition(file.Name); other != edition {
+				record.Reason = "mixed CHD edition qualifiers require a declared disc set or prepared variants"
+				return record, nil
+			}
+		}
+	}
 	var first *Record
 	for _, file := range input.Disc.Files {
 		part := Record{ROM: file.Name, Status: "unmatched", Fields: map[string]Value{}, Media: map[string]Media{}}
-		if err := resolver.bindDiscName(&part); err != nil {
+		if err := resolver.bindDiscName(&part, !input.Disc.Directory); err != nil {
 			return record, err
 		}
 		if part.Status != "matched" {
@@ -217,11 +294,12 @@ func (resolver *LookupResolver) bindDisc(input ObservedInput, allowGame bool) (R
 	}
 	// A contiguous subset is still incomplete when the catalog lists another disc of this edition.
 	if input.Disc.Directory {
-		edition, _, _ := discEdition(input.Disc.Files[0].Name)
+		edition, firstNumber, _ := observedDiscEdition(input.Disc.Files[0].Name)
+		_, lastNumber, _ := observedDiscEdition(input.Disc.Files[len(input.Disc.Files)-1].Name)
 		for _, bucket := range resolver.index.ByName {
 			for _, fp := range bucket {
-				key, n, _ := discEdition(fp.release)
-				if fp.game.path == filepath.Join(resolver.Catalog.Root, filepath.FromSlash(first.Game)) && key == edition && n > len(input.Disc.Files) {
+				key, n, _ := observedDiscEdition(fp.release)
+				if fp.game.path == filepath.Join(resolver.Catalog.Root, filepath.FromSlash(first.Game)) && key == edition && n >= 0 && (n < firstNumber || n > lastNumber) {
 					record.Reason = "CHD folder lacks a disc listed for this catalog edition"
 					return record, nil
 				}
@@ -282,7 +360,7 @@ func (resolver *LookupResolver) bindUMDHeader(record *Record) (bool, error) {
 
 // A complete release name is considered before broad title aliases. It selects
 // a metadata basis, never a verified raw-disc release from a CHD container.
-func (resolver *LookupResolver) bindDiscName(record *Record) error {
+func (resolver *LookupResolver) bindDiscName(record *Record, allowGameAliases bool) error {
 	exact := map[string]fingerprint{}
 	for _, fp := range resolver.index.nameCandidates(record.ROM) {
 		if fp.variant == "" {
@@ -302,5 +380,6 @@ func (resolver *LookupResolver) bindDiscName(record *Record) error {
 		record.Warnings = append(record.Warnings, "Complete filename selects metadata only; no raw-disc or Redump verification")
 		return nil
 	}
-	return resolver.bindGame(record)
+	// A game alias carries no slot or edition evidence for a CHD directory.
+	return resolver.bindGame(record, allowGameAliases)
 }

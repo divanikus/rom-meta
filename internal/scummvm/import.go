@@ -10,10 +10,10 @@ import (
 	"strings"
 	"unicode"
 
-	"gopkg.in/yaml.v3"
 	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
-	"rommeta/internal/catalogyaml"
+	"rommeta/internal/catalogmodel"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/taskprogress"
 )
 
@@ -23,12 +23,14 @@ type ImportOptions struct {
 	DataRoot string
 	ListOptions
 	Engines  []string
+	Schema   int
 	Apply    bool
 	Progress taskprogress.Func
 }
 
 type ImportResult struct {
 	DataRoot       string
+	Schema         int
 	Version        string
 	ListSHA256     string
 	SnapshotPath   string
@@ -53,12 +55,6 @@ type origin struct {
 	SourceURL      string `yaml:"source_url"`
 	SourceRevision string `yaml:"source_revision"`
 	Support        string `yaml:"support"`
-}
-
-type existingGame struct {
-	path     string
-	contents []byte
-	document *catalogyaml.Document
 }
 
 type pendingWrite struct {
@@ -122,6 +118,11 @@ func Import(options ImportOptions) (ImportResult, error) {
 	if err := checkPath(platformPath); err != nil {
 		return result, err
 	}
+	version, err := catalogschema.ImportVersion(platformPath, options.Schema)
+	if err != nil {
+		return result, err
+	}
+	result.Schema = version
 	hash := sha256.Sum256(list.Contents)
 	digest := hex.EncodeToString(hash[:])
 	// Include version in the snapshot directory identity: unchanged game lists
@@ -133,7 +134,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 	result.Official = list.Official
 
 	report(options.Progress, "reading existing cards", 0, 0, Platform)
-	existing, err := readExisting(platformPath, options.Progress)
+	existing, err := readExisting(platformPath, version, options.Progress)
 	if err != nil {
 		return result, err
 	}
@@ -144,7 +145,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 	var writes []pendingWrite
 	for i, game := range games {
 		report(options.Progress, "planning cards", i+1, len(games), game.Title)
-		item, found := existing[game.ID]
+		item, found := existing.games[game.ID]
 		if !found {
 			folder := folderNames[game.ID]
 
@@ -152,7 +153,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 			if err := checkPath(item.path); err != nil {
 				return result, err
 			}
-			entries, err := catalogfs.ReadDir(filepath.Dir(item.path))
+			entries, err := os.ReadDir(filepath.Dir(item.path))
 			if err != nil && !os.IsNotExist(err) {
 				return result, err
 			}
@@ -164,11 +165,6 @@ func Import(options ImportOptions) (ImportResult, error) {
 			} else if !os.IsNotExist(err) {
 				return result, err
 			}
-			seed := fmt.Sprintf("title: %q\ndefault_release: %q\nreleases:\n  %q:\n    title: %q\n    authority:\n      source: scummvm\n      entry_id: %q\n", game.Title, safeTitle(game.Title), safeTitle(game.Title), game.Title, game.ID)
-			item.document, err = catalogyaml.Parse([]byte(seed))
-			if err != nil {
-				return result, err
-			}
 		}
 		parts := strings.SplitN(game.ID, ":", 2)
 		provenance := origin{ID: game.ID, EngineID: parts[0], GameID: parts[1], ListTitle: game.Title, Version: list.Version, ListSHA256: digest}
@@ -177,59 +173,35 @@ func Import(options ImportOptions) (ImportResult, error) {
 			provenance.SourceRevision = list.Official.Revision
 			provenance.Support = game.Support
 		}
-		oldNode := catalogyaml.Value(item.document.Root(), "scummvm")
-		var previousOrigin origin
-		decoded := found && oldNode.Decode(&previousOrigin) == nil
-		// A byte-identical saved normalized list/version retains already verified
-		// official provenance even when replayed through the explicit file mode.
-		if decoded && list.Official == nil && previousOrigin.Version == list.Version && previousOrigin.ListSHA256 == digest {
-			provenance.SourceURL = previousOrigin.SourceURL
-			provenance.SourceRevision = previousOrigin.SourceRevision
-			provenance.Support = previousOrigin.Support
+		var contents []byte
+		if found {
+			contents, err = updateExistingCard(item, provenance, list.Official != nil)
+		} else {
+			contents, err = newCard(filepath.Base(filepath.Dir(item.path)), version, game, provenance)
 		}
-		node := &yaml.Node{}
-		if err := node.Encode(provenance); err != nil {
-			return result, err
+		if err != nil {
+			return result, fmt.Errorf("%s: %w", item.path, err)
 		}
-		// Avoid reformatting enriched or manually formatted cards on an exact replay.
-		if decoded && previousOrigin == provenance {
+		if contents == nil {
 			result.Unchanged++
 			continue
-		}
-		target, err := catalogyaml.EnsureMapping(item.document.Root(), "scummvm")
-		if err != nil {
-			return result, err
-		}
-		if err := catalogyaml.Mapping(node, func(key string, value *yaml.Node) error {
-			return catalogyaml.Set(target, key, value)
-		}); err != nil {
-			return result, err
-		}
-		if found && catalogyaml.Scalar(catalogyaml.Value(item.document.Root(), "title")) != game.Title {
-			aliases := catalogyaml.Strings(catalogyaml.Value(item.document.Root(), "aliases"))
-			present := false
-			for _, alias := range aliases {
-				if alias == game.Title {
-					present = true
-				}
-			}
-			if !present {
-				aliases = append(aliases, game.Title)
-				if err := catalogyaml.Set(item.document.Root(), "aliases", catalogyaml.StringSequence(aliases)); err != nil {
-					return result, err
-				}
-			}
-		}
-		contents, err := item.document.Marshal()
-		if err != nil {
-			return result, err
 		}
 		if found {
 			result.Updated++
 		} else {
 			result.Added++
+			if version == 2 {
+				c, err := catalogmodel.Decode(filepath.Base(filepath.Dir(item.path)), contents, nil)
+				if err != nil {
+					return result, fmt.Errorf("%s: %w", item.path, err)
+				}
+				existing.native = append(existing.native, c)
+			}
 		}
 		writes = append(writes, pendingWrite{item.path, contents, item.contents})
+	}
+	if err := catalogmodel.Validate(existing.native); err != nil {
+		return result, err
 	}
 	// Platform files are created once. Existing user platform metadata survives.
 	for _, file := range []struct{ name, contents string }{
@@ -241,7 +213,11 @@ func Import(options ImportOptions) (ImportResult, error) {
 			return result, err
 		}
 		if _, err := catalogfs.Stat(path); os.IsNotExist(err) {
-			writes = append(writes, pendingWrite{path: path, contents: []byte(file.contents)})
+			contents := file.contents
+			if version == 2 {
+				contents = "schema_version: 2\n" + contents
+			}
+			writes = append(writes, pendingWrite{path: path, contents: []byte(contents)})
 		} else if err != nil {
 			return result, err
 		}
@@ -311,61 +287,6 @@ func Import(options ImportOptions) (ImportResult, error) {
 			return result, fmt.Errorf("write %s: %w; completed files are retained, repeat the import to resume", write.path, err)
 		}
 		result.WrittenFiles++
-	}
-	return result, nil
-}
-
-func readExisting(platformPath string, callbacks ...taskprogress.Func) (map[string]existingGame, error) {
-	var progress taskprogress.Func
-	if len(callbacks) > 0 {
-		progress = callbacks[0]
-	}
-	result := map[string]existingGame{}
-	entries, err := catalogfs.ReadDir(platformPath)
-	if os.IsNotExist(err) {
-		return result, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	for i, entry := range entries {
-		report(progress, "reading existing cards", i+1, len(entries), entry.Name())
-		if strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") {
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("ScummVM card must not be a symlink: %s", entry.Name())
-		}
-		if !entry.IsDir() {
-			continue
-		}
-		path := filepath.Join(platformPath, entry.Name(), "game.yaml")
-		if err := checkPath(path); err != nil {
-			return nil, err
-		}
-		contents, err := catalogfs.ReadFile(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		document, err := catalogyaml.Parse(contents)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		node := catalogyaml.Value(document.Root(), "scummvm")
-		if node == nil {
-			continue
-		}
-		id := catalogyaml.Scalar(catalogyaml.Value(node, "id"))
-		if !qualifiedID.MatchString(id) {
-			return nil, fmt.Errorf("invalid scummvm.id in %s", path)
-		}
-		if _, ok := result[id]; ok {
-			return nil, fmt.Errorf("duplicate ScummVM ID %s in existing catalog", id)
-		}
-		result[id] = existingGame{path, contents, document}
 	}
 	return result, nil
 }

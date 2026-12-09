@@ -7,12 +7,14 @@ import (
 	"strings"
 
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogmodel"
 	"rommeta/internal/medianames"
 )
 
 // MediaOverride records a reviewed file choice for one exact catalog release.
 // It can intentionally select another release's media, without changing identity.
 type MediaOverride struct {
+	Edition string `yaml:"edition,omitempty" json:"edition,omitempty"`
 	Game    string `yaml:"game" json:"game"`
 	Release string `yaml:"release" json:"release"`
 	Role    string `yaml:"role" json:"role"`
@@ -36,7 +38,7 @@ func validateMediaOverrides(p Profile) error {
 		if _, ok := p.Selection.Media[pin.Role]; !ok {
 			return fmt.Errorf("media override role is not enabled: %s", pin.Role)
 		}
-		key := pin.Game + "\x00" + pin.Release + "\x00" + pin.Role
+		key := pin.Edition + "\x00" + pin.Game + "\x00" + pin.Release + "\x00" + pin.Role
 		if seen[key] {
 			return fmt.Errorf("duplicate media override for %s / %s / %s", pin.Game, pin.Release, pin.Role)
 		}
@@ -55,6 +57,12 @@ func pinnedMedia(root string, g *game, release, rom string, profile Profile, rel
 	}
 	for _, pin := range profile.MediaOverrides {
 		if pin.Game != filepath.ToSlash(gameRel) || pin.Release != release || pin.Role != role {
+			continue
+		}
+		if g.native && g.edition != "" && pin.Edition == "" {
+			return nil, fmt.Errorf("media override %q / %q requires an explicit edition for schema 2", pin.Game, release)
+		}
+		if pin.Edition != g.edition {
 			continue
 		}
 		path := g.path
@@ -103,4 +111,42 @@ func pinnedMedia(root string, g *game, release, rom string, profile Profile, rel
 		return &Media{SourcePath: filepath.ToSlash(rel), OutputPath: output, Source: source, Region: region, Language: language, Size: info.Size(), Selection: "override"}, nil
 	}
 	return nil, nil
+}
+
+// QualifyMediaOverrides returns only the selected platform's reviewed pins.
+// It never guesses an edition from a disc, variant or a reused release name.
+// Paths can point to another release's artwork and must stay byte-for-byte intact.
+func QualifyMediaOverrides(platform string, cards []*catalogmodel.Card, profile Profile) ([]MediaOverride, error) {
+	games := map[string]*catalogmodel.Card{}
+	prefix := "platforms/" + platform + "/"
+	for _, c := range cards {
+		games[prefix+c.Folder] = c
+	}
+	var result []MediaOverride
+	for _, pin := range profile.MediaOverrides {
+		if !strings.HasPrefix(pin.Game, prefix) {
+			continue
+		}
+		c := games[pin.Game]
+		if c == nil || c.Version != 2 {
+			return nil, fmt.Errorf("media override needs a resolved native card %q", pin.Game)
+		}
+		if pin.Edition == "" {
+			t, ok := c.Game.ResolveTarget(pin.Release)
+			if !ok || t.Release == "" || c.Game.Editions[t.Edition].Releases[t.Release].DiscSet != nil {
+				return nil, fmt.Errorf("media override %q / %q needs a unique official release", pin.Game, pin.Release)
+			}
+			pin.Edition, pin.Release = t.Edition, t.Release
+		}
+		ed := c.Game.Editions[pin.Edition]
+		if ed == nil || ed.Releases[pin.Release] == nil {
+			return nil, fmt.Errorf("unknown media override %q / %q / %q", pin.Game, pin.Edition, pin.Release)
+		}
+		result = append(result, pin)
+	}
+	profile.MediaOverrides = result
+	if err := validateMediaOverrides(profile); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

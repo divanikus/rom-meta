@@ -14,22 +14,30 @@ function exportSuggestionCurrent(job,d){
  return !!current&&current.revision===job.revision&&["ready","needs_review"].includes(current.state)&&exportIssueDraft(current)===d;
 }
 function exportCancelSuggestions(d){d.suggestionBatch=null;d.suggestionPending.clear();d.suggestionErrors.clear();}
-function exportBindingKey(x){return JSON.stringify([x.game,x.release||"",x.game_revision]);}
+function exportBindingKey(x){return JSON.stringify([x.game,x.edition||"",x.release||"",x.variant||"",x.game_revision]);}
 function exportReviewDirty(job){
  const d=exportIssueDraft(job),saved=job.export.excluded||[],bindings=job.export.bindings||[];
  return d.excluded.size!==saved.length||saved.some(id=>!d.excluded.has(id))||d.bindings.size!==bindings.length||bindings.some(x=>!d.bindings.has(x.id)||exportBindingKey(x)!==exportBindingKey(d.bindings.get(x.id)));
 }
 function exportReviewHint(job){const d=exportIssueDraft(job);return exportReviewDirty(job)?"Choices changed. Review the updated plan before applying.":d.bindings.size+" manually assigned · "+d.excluded.size+" excluded from this export.";}
+function exportScopeLabel(x){
+ return [x.edition&&"Edition "+x.edition,x.release&&"Release "+x.release,x.variant&&"Variant "+x.variant].filter(Boolean).join(" / ");
+}
+function exportSuggestionLabel(x){return [x.title,exportScopeLabel(x)].filter(Boolean).join(" · ");}
+function exportManualBinding(id,target,scope){
+ const {edition,release,variant}=scope;
+ return {id,game:target.game,game_revision:target.game_revision,release:release||"",...(edition?{edition}:{}),...(variant?{variant}:{})};
+}
 function exportIssueRow(x,d,review){
- const binding=d.bindings.get(x.id),game=binding?.game||x.game,release=binding?binding.release:x.release,excluded=d.excluded.has(x.id),disabled=excluded?'disabled ':'';
+ const binding=d.bindings.get(x.id),game=binding?.game||x.game,scope=exportScopeLabel(binding||x),excluded=d.excluded.has(x.id),disabled=excluded?'disabled ':'';
  const choose=review&&x.can_bind?'<button type="button" class="tab-button" data-export-match="'+escapeAttr(x.id)+'" '+disabled+'>'+(binding?'Change game':'Choose game')+'</button>':"";
  const reset=review&&binding?'<button type="button" class="tab-button" data-export-match-reset="'+escapeAttr(x.id)+'" '+disabled+'>Reset match</button>':"";
  const suggestions=!binding&&x.suggestions?.length;
  return '<div class="export-issue'+(excluded?' is-excluded':'')+'"><input type="checkbox" class="export-issue-include" data-export-include="'+escapeAttr(x.id)+'" '+(!excluded?'checked ':'')+(!review?'disabled ':'')+'aria-label="'+escapeAttr('Include '+x.rom+' in export')+'" title="Include in export"><div class="export-issue-content"><div class="export-issue-heading"><strong>'+escapeHTML(x.rom)+'</strong><span class="secondary">'+escapeHTML(excluded?"Excluded":binding?"Manual choice":x.matched_by==="manual"?"Automatic match will be restored":suggestions?"Needs confirmation":x.status)+'</span></div>'+
  '<small>'+escapeHTML(x.platform)+' · '+escapeHTML(binding?"Selected by you; not verified by fingerprint":x.reason||x.warnings?.join("; ")||"Review match evidence")+'</small>'+
- (game?'<small>'+(binding?'Selected: ':'Matched: ')+escapeHTML(game)+(release?' / '+escapeHTML(release):binding?' · game only':"")+'</small>':"")+
+ (game?'<small>'+(binding?'Selected: ':'Matched: ')+escapeHTML(game)+(scope?' / '+escapeHTML(scope):binding?' · game only':"")+'</small>':"")+
  (!binding&&!suggestions&&x.candidates?.length?'<small>Candidates: '+escapeHTML(x.candidates.join("; "))+'</small>':"")+
- (suggestions?'<div class="export-suggestions"><small>Suggested by name</small><div class="export-suggestion-choices">'+x.suggestions.map(v=>'<div class="export-suggestion-option"><strong>'+escapeHTML(v.title)+'</strong> '+(review&&x.can_bind?'<button type="button" class="catalog-primary export-accept-suggestion" aria-label="'+escapeAttr('Accept match: '+v.title)+'" data-export-suggestion="'+escapeAttr(x.id)+'" data-export-suggestion-game="'+escapeAttr(v.game)+'" '+(excluded||d.suggestionPending?.has(x.id)?'disabled':'')+'>'+(d.suggestionPending?.has(x.id)?'Accepting…':'<span aria-hidden="true">✓</span> Accept match')+'</button>':'')+'</div>').join("")+choose+'</div></div>':"")+
+ (suggestions?'<div class="export-suggestions"><small>Suggested by name</small><div class="export-suggestion-choices">'+x.suggestions.map((v,index)=>'<div class="export-suggestion-option"><strong>'+escapeHTML(exportSuggestionLabel(v))+'</strong> '+(review&&x.can_bind?'<button type="button" class="catalog-primary export-accept-suggestion" aria-label="'+escapeAttr('Accept match: '+exportSuggestionLabel(v))+'" data-export-suggestion="'+escapeAttr(x.id)+'" data-export-suggestion-index="'+index+'" data-export-suggestion-game="'+escapeAttr(v.game)+'" '+(excluded||d.suggestionPending?.has(x.id)?'disabled':'')+'>'+(d.suggestionPending?.has(x.id)?'Accepting…':'<span aria-hidden="true">✓</span> Accept match')+'</button>':'')+'</div>').join("")+choose+'</div></div>':"")+
  (d.suggestionErrors?.get(x.id)?'<small class="operation-error" role="alert">'+escapeHTML(d.suggestionErrors.get(x.id))+'</small>':"")+
  (!suggestions&&(choose||reset)?'<div class="export-issue-actions">'+choose+reset+'</div>':"")+'</div></div>';
 }
@@ -46,7 +54,7 @@ function exportBindReview(job){
  const update=()=>{document.querySelectorAll("[data-native-export-apply]").forEach(b=>b.disabled=exportReviewDirty(job)||exportSuggestionsPending(job));document.querySelectorAll("[data-export-review-update]").forEach(b=>b.disabled=!exportReviewDirty(job)||exportSuggestionsPending(job));const hint=$("export-review-hint");if(hint)hint.textContent=exportReviewHint(job);};
  document.querySelectorAll("[data-export-include]").forEach(c=>c.addEventListener("change",()=>{d.suggestionPending.delete(c.dataset.exportInclude);d.suggestionErrors.delete(c.dataset.exportInclude);if(c.checked)d.excluded.delete(c.dataset.exportInclude);else{d.excluded.add(c.dataset.exportInclude);d.bindings.delete(c.dataset.exportInclude);}libraryRenderOperations(true);Array.from(document.querySelectorAll("[data-export-include]")).find(next=>next.dataset.exportInclude===c.dataset.exportInclude)?.focus({preventScroll:true});}));
  document.querySelectorAll("[data-export-accept-single]").forEach(b=>b.addEventListener("click",()=>exportAcceptSingleSuggestions(job)));
- document.querySelectorAll("[data-export-suggestion]").forEach(b=>b.addEventListener("click",()=>exportAcceptSuggestion(job,b.dataset.exportSuggestion,b.dataset.exportSuggestionGame)));
+ document.querySelectorAll("[data-export-suggestion]").forEach(b=>b.addEventListener("click",()=>exportAcceptSuggestion(job,b.dataset.exportSuggestion,b.dataset.exportSuggestionGame,Number(b.dataset.exportSuggestionIndex))));
  document.querySelectorAll("[data-export-match]").forEach(b=>b.addEventListener("click",()=>exportOpenMatch(job,b.dataset.exportMatch)));
  document.querySelectorAll("[data-export-match-reset]").forEach(b=>b.addEventListener("click",()=>{d.suggestionPending.delete(b.dataset.exportMatchReset);d.bindings.delete(b.dataset.exportMatchReset);libraryRenderOperations();}));
  document.querySelectorAll("[data-export-uncheck-unresolved]").forEach(b=>b.addEventListener("click",()=>{exportCancelSuggestions(d);for(const x of job.export.totals.issues||[])if(x.status!=="matched"&&!d.bindings.has(x.id))d.excluded.add(x.id);libraryRenderOperations();}));
@@ -56,25 +64,30 @@ function exportBindReview(job){
  document.querySelectorAll("[data-export-review-update]").forEach(b=>b.addEventListener("click",async()=>{if(exportSuggestionsPending(job)||!exportReviewDirty(job))return;b.disabled=true;await libraryImportAction("/api/export/review",{id:job.id,revision:job.revision,excluded:[...d.excluded],bindings:[...d.bindings.values()]});}));
  update();
 }
-async function exportAcceptSuggestion(job,id,game){
+async function exportAcceptSuggestion(job,id,game,index){
  const issue=job.export.totals.issues.find(x=>x.id===id),d=exportIssueDraft(job);
- if(d.excluded.has(id)||!exportSuggestionCurrent(job,d)||!issue?.can_bind||!issue.suggestions?.some(x=>x.game===game)||d.suggestionPending.has(id))return;
+ const matches=issue?.suggestions?.filter(x=>x.game===game)||[];
+ const suggestion=index===undefined?(matches.length===1?matches[0]:null):issue?.suggestions?.[index];
+ if(d.excluded.has(id)||!exportSuggestionCurrent(job,d)||!issue?.can_bind||suggestion?.game!==game||!suggestion||d.suggestionPending.has(id))return;
  const request={};d.suggestionPending.set(id,request);d.suggestionErrors.delete(id);libraryRenderOperations();
- await exportResolveSuggestion(job,d,{id,game,request});
+ await exportResolveSuggestion(job,d,{id,suggestion,request});
 }
-async function exportResolveSuggestion(job,d,{id,game,request}){
+async function exportResolveSuggestion(job,d,{id,suggestion,request}){
+ const {game,edition,release,variant}=suggestion;
  try{
   const data=await fetchJSON("/api/export/match-options?"+new URLSearchParams({id:job.id,revision:job.revision,input:id,game}));
   if(d.suggestionPending.get(id)!==request||d.excluded.has(id)||!exportSuggestionCurrent(job,d))return;
   if(data.target?.game!==game||!data.target.game_revision)throw new Error("Suggested card is no longer available.");
-  d.bindings.set(id,{id,game,release:"",game_revision:data.target.game_revision});d.excluded.delete(id);
+  const t=data.target;
+  if((edition&&!Object.hasOwn(t.editions||{},edition))||(variant&&!t.variants?.includes(variant))||(release&&!(edition?t.editions[edition]:t.releases)?.includes(release)))throw new Error("Suggested edition, release or variant is no longer available.");
+  d.bindings.set(id,exportManualBinding(id,t,suggestion));d.excluded.delete(id);
  }catch(error){if(d.suggestionPending.get(id)===request&&exportSuggestionCurrent(job,d))d.suggestionErrors.set(id,error.message);}
  finally{if(d.suggestionPending.get(id)===request)d.suggestionPending.delete(id);libraryRenderOperations();}
 }
 async function exportAcceptSingleSuggestions(job){
  const d=exportIssueDraft(job);
  if(!exportSuggestionCurrent(job,d)||exportSuggestionsPending(job))return;
- const choices=exportSingleSuggestions(job,d).map(x=>({id:x.id,game:x.suggestions[0].game,request:{}}));
+ const choices=exportSingleSuggestions(job,d).map(x=>({id:x.id,suggestion:x.suggestions[0],request:{}}));
  if(!choices.length)return;
  const batch={done:0,total:choices.length};d.suggestionBatch=batch;
  for(const x of choices){d.suggestionPending.set(x.id,x.request);d.suggestionErrors.delete(x.id);}
@@ -121,7 +134,7 @@ async function exportLoadMatch(game=""){
  try{
   const data=await fetchJSON("/api/export/match-options?"+new URLSearchParams({id:m.job.id,revision:m.job.revision,input:m.id,q:m.query,offset:m.offset,...(game?{game}:{})}),m.controller.signal);
   if(nativeExportUI.match!==m||m.request!==request)return;
-  if(game){m.target=data.target;m.release="";}else{m.games=data.games;m.total=data.total;m.target=null;}
+  if(game){m.target=data.target;m.release=m.edition=m.variant="";}else{m.games=data.games;m.total=data.total;m.target=null;}
  }catch(error){if(nativeExportUI.match!==m||m.request!==request||error.name==="AbortError")return;m.error=error.message;}
  finally{if(nativeExportUI.match===m&&m.request===request){m.loading=false;exportRenderMatch();if(game&&m.target)$("export-match-release").focus();}}
 }
@@ -131,14 +144,31 @@ function exportUseMatch(){
  if(!current||current.revision!==m.job.revision||!["ready","needs_review"].includes(current.state)){m.error="Plan changed. Close this selection and reopen it.";exportRenderMatch();return;}
  const d=exportIssueDraft(current);
  if(d.excluded.has(m.id)){m.error="Check this file to include it before choosing a game.";exportRenderMatch();return;}
- d.bindings.set(m.id,{id:m.id,game:m.target.game,release:m.release,game_revision:m.target.game_revision});d.excluded.delete(m.id);
+ d.bindings.set(m.id,exportManualBinding(m.id,m.target,m));d.excluded.delete(m.id);
  exportCloseMatch();libraryRenderOperations();
+}
+function exportMatchScopes(target){
+ const rows=[{}];
+ if(target.editions){
+  for(const [edition,releases] of Object.entries(target.editions)){
+   rows.push({edition});
+   for(const release of releases)rows.push({edition,release});
+  }
+ }else for(const release of target.releases||[])rows.push({release});
+ for(const variant of target.variants||[])rows.push({variant});
+ return rows;
+}
+function exportMatchOptions(m){
+ return exportMatchScopes(m.target).map((scope,i)=>{
+  const selected=["edition","release","variant"].every(k=>(scope[k]||"")===(m[k]||""));
+  return '<option value="'+i+'" '+(selected?'selected':'')+'>'+escapeHTML(exportScopeLabel(scope)||"Game only — use default metadata")+'</option>';
+ }).join("");
 }
 function exportMatchResults(m){
  const disabled=m.loading?'disabled':'';
  return (m.error?'<p class="operation-error" role="alert">'+escapeHTML(m.error)+'</p>':"")+
  (m.loading?'<p role="status">Searching…</p>':m.target?'':'<p class="secondary" role="status">'+m.total+' '+(m.total===1?'game':'games')+'</p>')+
- (m.target?'<section class="export-match-selection"><h3>'+escapeHTML(m.target.title)+'</h3><small>'+escapeHTML(m.target.game)+'</small><label>Release<select id="export-match-release" '+disabled+'><option value="">Game only — use default metadata</option>'+m.target.releases.map(x=>'<option value="'+escapeAttr(x)+'" '+(x===m.release?'selected':'')+'>'+escapeHTML(x)+'</option>').join("")+'</select></label><p class="secondary">Choose a release when you know the edition. This records your choice, not a fingerprint match.</p><div class="operation-actions"><button class="tab-button" id="export-match-back" '+disabled+'>Back to games</button><button class="catalog-primary" id="export-match-use" '+disabled+'>Use this game</button></div></section>':
+ (m.target?'<section class="export-match-selection"><h3>'+escapeHTML(m.target.title)+'</h3><small>'+escapeHTML(m.target.game)+'</small><label>Metadata source<select id="export-match-release" '+disabled+'>'+exportMatchOptions(m)+'</select></label><p class="secondary">This choice applies to this export only and is not a fingerprint match.</p><div class="operation-actions"><button class="tab-button" id="export-match-back" '+disabled+'>Back to games</button><button class="catalog-primary" id="export-match-use" '+disabled+'>Use this game</button></div></section>':
  '<div class="export-match-results">'+(m.games?.length?m.games.map(x=>'<button type="button" class="export-match-result" data-export-match-game="'+escapeAttr(x.game)+'" '+disabled+'><strong>'+escapeHTML(x.name)+'</strong><small>'+escapeHTML(x.platform)+'</small><span aria-hidden="true">→</span></button>').join(""):!m.loading?'<p>No games found. Try another name.</p>':'')+'</div><div class="operation-actions"><button class="tab-button" id="export-match-prev" '+(!m.offset||m.loading?'disabled':'')+'>Previous</button><button class="tab-button" id="export-match-next" '+(m.offset+40>=m.total||m.loading?'disabled':'')+'>Next</button></div>');
 }
 function exportRenderMatch(){
@@ -166,7 +196,10 @@ function exportRenderMatch(){
  $("export-match-body").setAttribute("aria-busy",String(!!m.loading));
  dialog.querySelectorAll("[data-export-match-game]").forEach(b=>b.addEventListener("click",()=>exportLoadMatch(b.dataset.exportMatchGame)));
  if(!m.loading&&m.target){
-  $("export-match-release").addEventListener("change",e=>m.release=e.target.value);
+  $("export-match-release").addEventListener("change",e=>{
+   const scope=exportMatchScopes(m.target)[Number(e.target.value)];
+   if(scope){m.edition=scope.edition||"";m.release=scope.release||"";m.variant=scope.variant||"";}
+  });
   $("export-match-back").addEventListener("click",()=>{m.target=null;exportRenderMatch();$("export-match-query").focus();});
   $("export-match-use").addEventListener("click",exportUseMatch);
  }else if(!m.target){

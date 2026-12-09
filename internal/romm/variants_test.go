@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -159,6 +160,31 @@ func TestVariantNativeNameProofStaysUnverified(t *testing.T) {
 		t.Fatal("name proof became payload proof")
 	}
 }
+
+func TestVariantNativeExplicitTitleRoundTrip(t *testing.T) {
+	root, roms := derivativeFixture(t)
+	game := filepath.Join(root, "platforms", "Sega - Game Gear", "Game", "game.yaml")
+	raw, err := os.ReadFile(game)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte("  Fixed:\n"), []byte("  Fixed:\n    title: Translated Adventure - Fixed\n"), 1)
+	if err = os.WriteFile(game, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	selection := derivativeSelection(t, root, roms, "gamegear", "Sega - Game Gear", "translations/Completely renamed.gg", false)
+	ev, form := projectDerivative(t, selection)
+	if ev.Derivative.Info.Title != "Translated Adventure - Fixed" || form["name"] != "Original" {
+		t.Fatal("explicit variant title must survive verification without replacing the original native title")
+	}
+	item := selection.Inputs[0]
+	card := selection.Cards[item.Record.Game]
+	item.Record.VariantInfo.Title = "Forged variant title"
+	p := item.Payload
+	if _, _, err := ProjectSnapshot(item.Record, []byte(card.Game.YAML), []byte(card.Fingerprints.YAML), VerificationProof{Size: p.Size, SHA1: p.SHA1, SHA256: p.SHA256, MD5: p.MD5, CRC32: p.CRC32}, nil); err == nil {
+		t.Fatal("accepted a title differing from the source variant")
+	}
+}
 func TestVariantNativeCombinedCHDStaysHeaderEvidence(t *testing.T) {
 	root, roms := derivativeFixture(t)
 	old := filepath.Join(root, "platforms", "Sega - Game Gear", "Game")
@@ -243,6 +269,47 @@ func TestGameOnlyVariantNativeProjectionUsesGameMetadata(t *testing.T) {
 	}
 }
 
+func TestMasteringTitleProjectionByLinkScope(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprint("explicit_release=", linked), func(t *testing.T) {
+			root, roms := derivativeFixture(t)
+			name := filepath.Join(root, "platforms", "Sega - Game Gear", "Game", "game.yaml")
+			raw, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const exact = "Regional Original (The Long Night) (Japan) (6M)"
+			const fallback = "Original (USA) (1M)"
+			game := strings.NewReplacer("Original (Japan)", exact, "Original (USA)", fallback).Replace(string(raw))
+			if !linked {
+				game = strings.Replace(game, "    based_on: "+exact+"\n", "", 1)
+			}
+			if err := os.WriteFile(name, []byte(game), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := derivativeSelection(t, root, roms, "gamegear", "Sega - Game Gear", "translations/Completely renamed.gg", false)
+			item := s.Inputs[0]
+			card := s.Cards[item.Record.Game]
+			p := item.Payload
+			proof := VerificationProof{Size: p.Size, SHA1: p.SHA1, SHA256: p.SHA256, MD5: p.MD5, CRC32: p.CRC32}
+			ev, form, err := ProjectSnapshot(item.Record, []byte(card.Game.YAML), []byte(card.Fingerprints.YAML), proof, nil)
+			wantTitle, wantBase, wantRelease := "Original", "", fallback
+			wantEdition := &OriginalEdition{Scope: "metadata-default"}
+			if linked {
+				wantTitle, wantBase, wantRelease = "Regional Original (The Long Night)", exact, exact
+				wantEdition = &OriginalEdition{Scope: "declared-base", Mastering: []string{"6M"}}
+			}
+			if err != nil || ev.Derivative.OriginalTitle != wantTitle || form["name"] != wantTitle ||
+				ev.Derivative.Info.Ancestors[0].BasedOn != wantBase || ev.Derivative.MetadataRelease != wantRelease ||
+				!reflect.DeepEqual(ev.Derivative.OriginalEdition, wantEdition) ||
+				item.Record.Release != "" || item.Record.ROM != "translations/Completely renamed.gg" ||
+				ev.Verification.Authority != "" || ev.Verification.SHA1 != proof.SHA1 {
+				t.Fatalf("unexpected projection: %+v %v %v", ev, form, err)
+			}
+		})
+	}
+}
+
 func TestNativeVariantCHDGroupValidatesEveryMember(t *testing.T) {
 	root, roms := derivativeFixture(t)
 	old := filepath.Join(root, "platforms", "Sega - Game Gear", "Game")
@@ -291,7 +358,10 @@ func TestNativeVariantCHDGroupValidatesEveryMember(t *testing.T) {
 	}
 	selected := derivativeSelection(t, root, roms, "psx", "Sony - PlayStation", "translations/Renamed", false)
 	evidence, _ := projectDerivative(t, selected)
-	if len(evidence.Derivative.DiscVariants) != 2 || evidence.Derivative.DiscVariants[1].Variant != "Second" || evidence.Derivative.DiscVariants[1].MetadataRelease != "Original (USA)" || !emptyProof(evidence.Verification) {
+	members := evidence.Derivative.DiscVariants
+	if len(members) != 2 || members[1].Variant != "Second" || members[1].MetadataRelease != "Original (USA)" ||
+		!reflect.DeepEqual(members[0].OriginalEdition, &OriginalEdition{Scope: "declared-base"}) ||
+		!reflect.DeepEqual(members[1].OriginalEdition, &OriginalEdition{Scope: "metadata-default"}) || !emptyProof(evidence.Verification) {
 		t.Fatalf("lost independent disc evidence: %+v", evidence)
 	}
 	r := selected.Inputs[0].Record
@@ -331,6 +401,39 @@ func TestNativeVariantCHDGroupValidatesEveryMember(t *testing.T) {
 			}
 		})
 	}
+	t.Run("native card with independent descendants", func(t *testing.T) {
+		native := `schema_version: 2
+title: Original
+editions:
+  main:
+    releases: {JP: {}, USA: {}}
+variants:
+  Fixed: {kind: translation, based_on: {edition: main, release: JP}}
+  Second: {kind: translation, based_on: {edition: main, release: USA}}
+sources:
+  igdb:
+    matches:
+      - {targets: [{edition: main, release: JP}], igdb_id: 20}
+`
+		if err := os.WriteFile(filepath.Join(game, "game.yaml"), []byte(native), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s := derivativeSelection(t, root, roms, "psx", "Sony - PlayStation", "translations/Renamed", false)
+		r := s.Inputs[0].Record
+		c := s.Cards[r.Game]
+		project := func() (*ProviderEvidence, error) {
+			ev, _, err := ProjectSnapshot(r, []byte(c.Game.YAML), []byte(c.Fingerprints.YAML), VerificationProof{}, nil)
+			return ev, err
+		}
+		ev, err := project()
+		if err != nil || ev.Derivative == nil || len(ev.Derivative.DiscVariants) != 2 || ev.Derivative.DiscVariants[0].MetadataRelease != "JP" || ev.Derivative.DiscVariants[1].MetadataRelease != "USA" {
+			t.Fatal(err, ev)
+		}
+		r.DiscVariants[1].Variant = "Fixed"
+		if _, err := project(); err == nil {
+			t.Fatal("second disc accepted first variant's proof")
+		}
+	})
 }
 
 func TestVariantNativeDisplayUsesOriginalAndPreservesOwnerName(t *testing.T) {

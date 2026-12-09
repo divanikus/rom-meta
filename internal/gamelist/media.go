@@ -20,7 +20,7 @@ func (failed *failedMedia) keep(tag, file, role string) {
 
 // Reconcile only this importer's candidates in one observation. Other source
 // observations and owner candidates remain independently referenced.
-func reconcileMedia(old, current *yaml.Node, failed *failedMedia) (*yaml.Node, error) {
+func reconcileMedia(old, current *yaml.Node, failed *failedMedia, preserveExtensions bool) (*yaml.Node, error) {
 	if current == nil {
 		current = mapping()
 	}
@@ -31,6 +31,9 @@ func reconcileMedia(old, current *yaml.Node, failed *failedMedia) (*yaml.Node, e
 			file := catalogyaml.Scalar(catalogyaml.Value(candidate, "source_file"))
 			keep := !imported || tag != "" && failed.tags[tag] || tag == "" && (failed.files[file] || failed.roles[role])
 			if !keep {
+				if preserveExtensions {
+					return preserveMediaExtensions(candidate, catalogyaml.Value(current, role))
+				}
 				return nil
 			}
 			target := catalogyaml.Value(current, role)
@@ -107,4 +110,25 @@ func reconcileMedia(old, current *yaml.Node, failed *failedMedia) (*yaml.Node, e
 		return nil, err
 	}
 	return ordered, nil
+}
+
+// Keep extension fields on a recurring observation of the same media bytes.
+func preserveMediaExtensions(old, current *yaml.Node) error {
+	hash := catalogyaml.Scalar(catalogyaml.Value(old, "sha256"))
+	if hash == "" {
+		return nil
+	}
+	return catalogyaml.Sequence(current, func(candidate *yaml.Node) error {
+		for _, key := range []string{"sha256", "source_file", "source_tag"} {
+			if catalogyaml.Scalar(catalogyaml.Value(candidate, key)) != catalogyaml.Scalar(catalogyaml.Value(old, key)) {
+				return nil
+			}
+		}
+		return catalogyaml.Mapping(old, func(key string, value *yaml.Node) error {
+			if catalogyaml.Value(candidate, key) == nil {
+				return catalogyaml.Set(candidate, key, value)
+			}
+			return nil
+		})
+	})
 }

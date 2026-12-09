@@ -299,6 +299,7 @@ function catalogRenderReview(){
  '<p class="secondary" id="catalog-preview-feedback">'+(blocked?cEscape(catalogReviewHint(pg)):catalogUI.dirty?"Changes need a new preview.":pg.status==="review"?catalogReviewHint(pg):"Ready to merge.")+'</p>'+
  '<div id="catalog-result-preview">'+(catalogUI.preview?catalogProfilePreview(catalogUI.preview,""):"")+'</div>'+
  '<details><summary>Why this group?</summary>'+(g.Evidence||[]).map(e=>'<p>'+cEscape(e.Source+": "+e.Field+" · "+e.Value)+'</p>').join("")+'</details>'+
+ ((g.DiscSetChanges||[]).length?'<p>'+g.DiscSetChanges.map(cEscape).join('<br>')+'</p>':'')+
  '<details><summary>Affected files</summary><pre>'+cEscape((g.FileChanges||[]).map(f=>f.Action+": "+f.FromFolder+"/"+f.Path+" → "+f.Target).join("\n")||"Catalog documents and merged card folders")+'</pre></details></section></div>'+
  '<div class="catalog-review-actions"><button class="tab-button" id="catalog-preview-group" '+(!enough||(blocked&&!catalogUI.selectionDirty)?'disabled':'')+'>Preview result</button><span class="catalog-action-space"></span>'+
  '<button class="tab-button" id="catalog-keep-separate" '+(!canSeparate?'disabled title="This group cannot store a separation rule. Use Skip for now."':'')+'>Keep separate</button>'+
@@ -362,11 +363,18 @@ function catalogSessionSummary(){
  const remaining=catalogUI.plan?.groups.length;
  return catalogNotice(result.applied+" groups merged · "+result.kept_separate+" kept separate"+(remaining?" · "+remaining+" groups remaining":""))+
  (result.warnings||[]).map(w=>catalogNotice(w,"warn")).join("")+
+ (result.history?.length?'<details class="raw-details"><summary>Local history references ('+result.history.length+')</summary><pre>'+cEscape(result.history.join("\n"))+'</pre><button type="button" class="tab-button" data-manage-history>Open catalog history</button></details>':"")+
  (result.backups.length?'<details class="raw-details"><summary>Backups ('+result.backups.length+')</summary><pre>'+cEscape(result.backups.join("\n"))+'</pre><button type="button" class="tab-button" data-manage-backups>Manage backups</button></details>':"");
 }
-function catalogRecordResult(response){
+function catalogRecordResult(response,history){
  const total=catalogUI.completed||(catalogUI.completed={applied:0,kept_separate:0,backups:[],warnings:[]});
  total.applied+=response.result.applied;total.kept_separate+=response.result.kept_separate;
+ if(history){
+  total.history??=[];
+  for(const row of response.result.published||[]){
+   if(row.transaction_id)total.history.push(row.platform+"  "+row.transaction_id);
+  }
+ }
  total.backups.push(...(response.result.backups||[]));if(response.warning)total.warnings.push(response.warning);
 }
 function catalogFinishReview(){
@@ -382,15 +390,16 @@ function catalogResumeButton(){
 async function catalogApply(decisions){
  if(catalogUI.busy||!decisions.length)return;
  const keepBackup=!!$("catalog-keep-backup")?.checked;
+ const history=!!$("catalog-history")?.checked;
  const oldGroups=catalogUI.plan.groups||[];
  const excluded=new Set(oldGroups.filter(g=>g.status==="ready"&&!catalogUI.selected.has(g.id)).map(catalogGroupKey));
  catalogUI.busy=true;catalogUI.mode="applying";
  catalogHeader("Saving and preparing the next groups","Keep this window open. The review will continue automatically.");
  $("catalog-content").innerHTML='<div class="catalog-progress"><span class="catalog-spinner"></span><span>Saving '+formatNumber(decisions.length)+' decisions and checking what remains…</span></div>';
  try{
-  const response=await catalogPost("/api/catalog/fold-apply",{plan:catalogUI.plan.id,decisions,continue:true,keep_backup:keepBackup});
+  const response=await catalogPost("/api/catalog/fold-apply",{plan:catalogUI.plan.id,decisions,continue:true,keep_backup:keepBackup,history});
   catalogUI.plan=response.next_plan||null;catalogUI.decisions=new Map();catalogUI.cardsCache=new Map();catalogUI.dirty=false;catalogUI.group=null;catalogUI.artwork=new Map();
-  catalogRecordResult(response);catalogUI.compare.clear();catalogUpdateTools();
+  catalogRecordResult(response,history);catalogUI.compare.clear();catalogUpdateTools();
   if(catalogUI.plan){
    catalogUI.selected=new Set(catalogUI.plan.groups.filter(g=>g.status==="ready"&&!excluded.has(catalogGroupKey(g))).map(g=>g.id));
    if(!catalogUI.plan.groups.length)catalogFinishReview();
@@ -405,7 +414,13 @@ async function catalogApply(decisions){
   if(error.consumed)catalogUI.plan=null;
   catalogUI.mode="done";catalogHeader("Review paused","Reload the remaining groups to continue safely.");
   $("catalog-content").innerHTML=catalogNotice(error.message,"error");
-  if(error.result?.applied||error.result?.kept_separate){catalogRecordResult(error);await catalogRefreshLibrary();}
+  if(error.result?.applied||error.result?.kept_separate){
+   catalogRecordResult(error,history);
+   for(const saved of error.result.published||[]){
+    $("catalog-content").insertAdjacentHTML("beforeend",catalogNotice(saved.platform+" · "+saved.applied+" groups merged · "+saved.kept_separate+" kept separate"));
+   }
+   await catalogRefreshLibrary();
+  }
   $("catalog-content").insertAdjacentHTML("beforeend",catalogSessionSummary());catalogResumeButton();
  }finally{catalogUI.busy=false;}
 }
@@ -432,6 +447,11 @@ async function catalogQueueDecision(action){
  const next=catalogNextGroup();
  if(next)await catalogReviewGroup(next.id);else catalogRenderDecisions();
 }
+function catalogHistoryChoice(decisions){
+ const selected=new Set(decisions.map(d=>d.id));
+ const native=catalogUI.plan.groups.some(g=>selected.has(g.id)&&g.group.NativeDigest);
+ return (native?catalogNotice("Recorded MAME binding changes and Arcade cards are reversed together."):"")+'<label class="catalog-backup-choice"><input type="checkbox" id="catalog-history">Record changes in local history <small>Saves previous card metadata, notes and media on this server. Unsupported files, unsafe archives or suspected secrets block the write. Review or undo recorded changes in Settings → Catalog history.</small></label>';
+}
 function catalogRenderDecisions(){
  catalogUI.mode="decisions";catalogUI.group=null;catalogUI.dirty=false;
  const decisions=catalogBatchDecisions(),merge=decisions.filter(d=>d.action==="merge").length,separate=decisions.length-merge,remaining=catalogUI.plan.groups.length-decisions.length;
@@ -440,13 +460,28 @@ function catalogRenderDecisions(){
  '<div class="catalog-decision-totals"><strong>'+merge+' merge</strong><strong>'+separate+' keep separate</strong><span>'+remaining+' unresolved / skipped</span></div>'+
  '<div class="catalog-decision-list">'+decisions.map(d=>{const pg=catalogUI.plan.groups.find(g=>g.id===d.id),g=pg.group;return '<button class="catalog-decision-row" data-plan-review="'+d.id+'"><span>'+cEscape(g.Keep.Title||g.Keep.Folder)+((catalogUI.platforms?.length||0)>1?'<small class="catalog-platform-label">'+cEscape(g.Platform)+'</small>':'')+'</span><span>'+ (d.action==="merge"?(1+(g.Merge||[]).length)+' cards → 1':"Keep separate")+'</span><span>Review →</span></button>';}).join("")+'</div>'+
  (remaining?catalogNotice(remaining+" groups have no merge or separation decision. They will remain unchanged.","warn"):"")+
+ catalogHistoryChoice(decisions)+'<div id="catalog-history-cost" role="status"></div>'+
  '<label class="catalog-backup-choice"><input type="checkbox" id="catalog-keep-backup">Keep a backup of the affected platforms <small>Manage in Settings → Backups</small></label>'+
  '<div class="catalog-actions"><button class="tab-button" id="catalog-back-plan">Back to review</button><button class="catalog-primary" id="catalog-save-decisions" '+(!decisions.length?"disabled":"")+'>Apply '+decisions.length+' decisions</button></div>';
+ const history=$("catalog-history"),cost=$("catalog-history-cost"),save=$("catalog-save-decisions");
+ let estimate=0;
+ history.addEventListener("change",async()=>{
+  const request=++estimate;
+  if(!history.checked){cost.textContent="";save.disabled=!decisions.length;return}
+  save.disabled=true;cost.textContent="Checking history coverage and storage…";
+  try{
+   const {estimates}=await catalogPost("/api/catalog/fold-history",{plan:catalogUI.plan.id,decisions});
+   if(request!==estimate||!cost.isConnected)return;
+   cost.textContent=estimates.map(({platform,cost:c})=>platform+" · "+operationBytes(c.changed_bytes)+" changed · "+operationBytes(c.new_bytes)+" new history · "+operationBytes(c.reused_bytes)+" reused · "+operationBytes(c.peak_bytes)+" estimated peak").join(" / ");
+   save.disabled=!decisions.length;
+  }catch(e){if(request===estimate)cost.textContent="Recording unavailable. "+e.message}
+ });
  $("catalog-back-plan").addEventListener("click",catalogRenderPlan);
  $("catalog-save-decisions").addEventListener("click",()=>catalogApply(catalogBatchDecisions()));
  document.querySelectorAll("[data-plan-review]").forEach(button=>button.addEventListener("click",()=>catalogReviewGroup(Number(button.dataset.planReview))));
 }
-$("catalog-dialog").addEventListener("click",event=>{if(event.target.closest?.("[data-manage-backups]")){catalogClose();libraryOpenBackups();}});
+$("catalog-dialog").addEventListener("click",event=>{if(event.target.closest?.("[data-manage-backups]")){catalogClose();libraryOpenBackups();}
+ if(event.target.closest?.("[data-manage-history]")){catalogClose();if(!$("catalog-dialog").open)libraryOpenHistory();}});
 $("catalog-dialog").addEventListener("cancel",event=>{event.preventDefault();catalogClose();});
 $("catalog-close").addEventListener("click",catalogClose);
 $("catalog-edit-card").addEventListener("click",catalogEditCard);

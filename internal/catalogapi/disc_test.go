@@ -47,6 +47,21 @@ func TestLookupDiscObservationTransportAndUnverifiedProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cardPath := filepath.Join(platform, "Example", "game.yaml")
+	saved, err := os.ReadFile(cardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(cardPath, append(saved, []byte("\naliases: [Local Example]\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(roms, "Local Example (USA).chd"), header, 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias, err := exporter.ObserveInput(roms, "3do", "Local Example (USA).chd")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The shared title of a demo must not override an exact retail release name.
 	demo := filepath.Join(platform, "Demo")
 	if err := os.MkdirAll(demo, 0700); err != nil {
@@ -98,6 +113,17 @@ func TestLookupDiscObservationTransportAndUnverifiedProjection(t *testing.T) {
 	}
 	if len(evidence.Verification.Flags) != 0 || evidence.Verification.SHA1 != "" || evidence.Verification.SHA256 != "" || evidence.Verification.Authority != "" {
 		t.Fatal("CHD borrowed donor dump verification", evidence.Verification)
+	}
+	q.Inputs = []exporter.ObservedInput{alias}
+	w = lookupRequest(s, "POST", "/v1/lookup", strings.Repeat("s", 32), q)
+	var aliased Selection
+	if err = json.Unmarshal(w.Body.Bytes(), &aliased); err != nil || len(aliased.Inputs) != 1 {
+		t.Fatal(w.Body.String(), err)
+	}
+	aliasRecord := aliased.Inputs[0].Record
+	if aliasRecord.Game != input.Record.Game || aliasRecord.ROM != alias.ROM || aliasRecord.Release != "" ||
+		aliasRecord.MetadataRelease != input.Record.MetadataRelease || aliasRecord.MatchedBy != "game-name" {
+		t.Fatalf("unexpected alias binding: %+v", aliasRecord)
 	}
 	forged := romm.VerificationProof{Size: input.Record.Size, SHA1: strings.Repeat("a", 40), MD5: strings.Repeat("b", 32), SHA256: strings.Repeat("c", 64), CRC32: "01234567"}
 	if _, _, err = romm.ProjectSnapshot(input.Record, []byte(card.Game.YAML), []byte(card.Fingerprints.YAML), forged, nil); err == nil {

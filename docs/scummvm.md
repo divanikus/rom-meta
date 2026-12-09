@@ -57,16 +57,23 @@ fetches source data but saves no catalog/cache. `--release 2026.4.0` selects a
 stable release; use the same explicit `--revision` on preview/apply to prevent
 upstream drift. `--engine scumm,sci` narrows selection; unknown engines fail.
 
+New ScummVM platforms use [catalog schema 2](catalog-v2.md). Imports into an
+existing platform keep its schema. Use the same `--schema 1` on preview and
+apply to create a v1 platform, or `--schema 2` to require v2 explicitly.
+
 Cards use `platforms/ScummVM/<title>/`. Only sanitized/case-folded title collisions
 get qualified-ID suffixes, computed against the full source even for engine
-subsets. `scummvm` provenance records engine/game IDs, title, version, URL/commit, support
-and normalized-list SHA256. Distinct IDs stay distinct. Each card's title-based
-release is a metadata anchor, not a physical edition, region, language, fingerprint
-or tested launch.
+subsets. A new v2 card stores `scummvm` provenance on the release in a `base`
+edition. V1 stores it on the card. The provenance records engine/game IDs, title,
+version, URL/commit, support and normalized-list SHA256. Distinct IDs stay
+distinct. The title-based release anchors provider metadata without inferring an
+edition, region, language, fingerprint or launch configuration.
 
 ## Collect metadata, artwork and video
 
-Without `--source`, configured applicable providers run metadata, artwork, then video:
+Use `--platform scummvm` for either schema. Fetch scopes enrichment to each
+edition on v2. Without `--source`, configured applicable providers run metadata,
+artwork, then video.
 
 ```powershell
 & $RomMeta fetch --data-root $DataRoot --platform scummvm
@@ -107,6 +114,8 @@ targets fail rather than merge/overwrite. Transient permissions retry; persisten
 failures report an error while independent moves continue. Repeat resumes and
 successful completion plans no changes.
 
+V1 and v2 bundles can be renamed, including ZIP-backed bundles. The command
+rejects a move that would break a native companion or add-on reference.
 Stop other writers during apply. Imports find cards by `scummvm.id`, preserving
 renamed paths; import itself does not rename. Normal reads use current directories
 and disposable caches. Historical manifests/external references are not rewritten;

@@ -104,13 +104,33 @@ function libraryOpenImport(){
 function operationSummary(job){
  const x=job.summary;if(!x)return "";
  return '<div class="operation-summary"><div><strong>'+formatNumber(x.games)+'</strong><span>game cards</span></div><div><strong>'+formatNumber(x.releases)+'</strong><span>releases</span></div><div><strong>'+formatNumber(x.fingerprints)+'</strong><span>fingerprints</span></div></div>'+
- '<dl class="operation-facts"><dt>Platform</dt><dd>'+escapeHTML(x.platform)+'</dd><dt>Dataset</dt><dd>'+escapeHTML(x.dataset)+'</dd><dt>Source</dt><dd>'+escapeHTML(x.authority||x.format)+'</dd><dt>Changes</dt><dd>'+formatNumber(x.added)+' added · '+formatNumber(x.reconciled)+' reconciled</dd></dl>'+
+ '<dl class="operation-facts"><dt>Platform</dt><dd>'+escapeHTML(x.platform)+'</dd>'+
+ (x.schema?'<dt>Catalog format</dt><dd>v'+formatNumber(x.schema)+(x.schema===2?' · '+formatNumber(x.editions||0)+' editions · '+formatNumber(x.discs||0)+' discs · '+formatNumber(x.variants||0)+' variants':'')+'</dd>':'')+
+ '<dt>Dataset</dt><dd>'+escapeHTML(x.dataset)+'</dd><dt>Source</dt><dd>'+escapeHTML(x.authority||x.format)+'</dd><dt>Changes</dt><dd>'+formatNumber(x.added)+' added · '+formatNumber(x.reconciled)+' reconciled</dd></dl>'+
  (x.conflicts?.length?'<div class="operation-error"><strong>Resolve these before importing</strong><ul>'+x.conflicts.map(v=>'<li>'+escapeHTML(v)+'</li>').join("")+'</ul></div>':"")+
+ datHistorySummary(x.history,job.state)+discSetSummary(x.disc_sets)+
  (x.samples?.length?'<details><summary>Sample releases</summary><ul>'+x.samples.map(v=>'<li>'+escapeHTML(v.Name||v.Description)+'</li>').join("")+'</ul></details>':"");
+}
+function datHistorySummary(r,state){
+ if(!r||state==="failed"||state==="needs_review")return "";
+ const c=r.cost;
+ return '<dl class="operation-facts"><dt>Local history</dt><dd>'+(r.published?'Transaction <code>'+escapeHTML(r.id)+'</code>':c.paths?'Record on import':'No changes to record')+'</dd>'+
+ '<dt>Changed files</dt><dd>'+operationBytes(c.changed_bytes)+'</dd><dt>Recovery data</dt><dd>'+operationBytes(c.new_bytes)+' new · '+operationBytes(c.reused_bytes)+' reused</dd>'+
+ '<dt>Stage / peak estimate</dt><dd>'+operationBytes(c.stage_bytes)+' / '+operationBytes(c.peak_bytes)+' · '+formatNumber(c.elapsed_ms)+' ms</dd></dl>';
+}
+function discSetSummary(report){
+ if(!report)return "";
+ const counts=formatNumber(report.added)+" additions · "+formatNumber(report.unchanged)+" preserved · "+formatNumber(report.held)+" held · "+formatNumber(report.skipped)+" skipped releases";
+ if(report.scope)return '<p class="secondary">'+escapeHTML(report.scope+(report.skipped?" · "+formatNumber(report.skipped)+" skipped releases":""))+'</p>';
+ if(!report.entries?.length&&!report.skipped)return "";
+ return '<details><summary>Disc sets · '+escapeHTML(counts)+'</summary><ul>'+[...(report.entries||[]),...(report.skip_samples||[])].map(entry=>
+  '<li><details><summary>'+escapeHTML(entry.card+" / "+entry.name+" ["+entry.status+"]")+'</summary><p>'+escapeHTML(entry.reason)+'</p>'+
+  '<ul>'+(entry.members||[]).map(member=>'<li>'+escapeHTML((member.slot<0?member.token:member.slot)+" · "+member.card+" / "+member.release+(member.evidence&&member.evidence!==member.release?" ("+member.evidence+")":""))+'</li>').join("")+'</ul>'+
+  (entry.resolve?'<p>'+escapeHTML(entry.resolve)+'</p>':'')+'</details></li>').join("")+'</ul></details>';
 }
 function libraryPlanDirty(job){
  const draft=libraryUI.drafts.get(job.id);
- return !!draft&&(draft.member!==(job.member||"")||draft.platform.trim()!==(job.platform||""));
+ return !!draft&&(draft.member!==(job.member||"")||draft.platform.trim()!==(job.platform||"")||!!draft.history!==!!job.summary?.history);
 }
 function libraryUpdateApply(job){
  if(!job)return;const dirty=libraryPlanDirty(job);
@@ -129,7 +149,9 @@ function operationDetail(job){
  operationSummary(job)+
  (!busy&&!done?'<form id="dat-plan-form" data-operation="'+escapeAttr(job.id)+'"><details '+(!job.summary||job.state==="failed"?'open':'')+'><summary>'+(job.summary?'Change import options':'Import options')+'</summary>'+
  (job.members?.length?'<label>DAT in ZIP<select name="member" id="dat-member">'+(job.members.length>1&&!selected?'<option value="">Choose a DAT…</option>':"")+job.members.map(m=>'<option value="'+escapeAttr(m)+'" '+(m===selected?"selected":"")+'>'+escapeHTML(m)+'</option>').join("")+'</select></label>':"")+
- '<label>Platform name <span class="secondary">(leave empty to detect)</span><input id="dat-platform" name="platform" maxlength="150" value="'+escapeAttr(draft.platform??job.platform??"")+'" placeholder="'+escapeAttr(job.summary?.platform||"Detected from the DAT")+'"></label><button class="tab-button" type="submit">'+(job.state==="failed"?"Retry — prepare plan":"Prepare plan")+'</button></details></form>':"")+
+ '<label>Platform name <span class="secondary">(leave empty to detect)</span><input id="dat-platform" name="platform" maxlength="150" value="'+escapeAttr(draft.platform??job.platform??"")+'" placeholder="'+escapeAttr(job.summary?.platform||"Detected from the DAT")+'"></label></details>'+
+ '<label class="catalog-backup-choice"><input type="checkbox" id="dat-history" '+((draft.history??!!job.summary?.history)?"checked":"")+'>Record changes in local history <small>Prepare the plan again to check recovery data and space before importing.</small></label>'+
+ '<button class="tab-button" type="submit">'+(job.state==="failed"?"Retry — prepare plan":"Prepare plan")+'</button></form>':"")+
  (canFetch?'<p>Add descriptions and artwork next.</p>':"")+
  '<div class="operation-actions">'+(canFetch?'<button class="catalog-primary" data-import-fetch="'+escapeAttr(job.id)+'">Fetch metadata</button>':"")+(job.state==="ready"?'<button class="catalog-primary" data-import-apply="'+job.id+'">Import into library</button><span class="secondary" id="dat-apply-hint">The plan has not changed your cards.</span>':"")+
  (done?'<button class="tab-button" data-import-open="'+job.id+'">Open '+escapeHTML(job.summary?.platform||"platform")+'</button>':"")+
@@ -166,15 +188,15 @@ function libraryRenderOperations(force=false){
  pane.querySelectorAll("[data-import-new]").forEach(b=>b.addEventListener("click",libraryOpenImport));
  $("dat-upload-form")?.addEventListener("submit",libraryUploadDAT);
  $("dat-upload-file")?.addEventListener("change",event=>{libraryUI.file=event.target.files?.[0]||null;});
- for(const id of ["dat-member","dat-platform"])$(id)?.addEventListener("input",()=>{libraryUI.drafts.set(selected.id,{member:$("dat-member")?.value||"",platform:$("dat-platform").value});libraryUpdateApply(selected);});
+ for(const id of ["dat-member","dat-platform","dat-history"])$(id)?.addEventListener("input",()=>{libraryUI.drafts.set(selected.id,{member:$("dat-member")?.value||"",platform:$("dat-platform").value,history:!!$("dat-history")?.checked});libraryUpdateApply(selected);});
  libraryUpdateApply(selected);
  if(libraryUI.file&&$("dat-upload-progress")&&!libraryUI.uploading)$("dat-upload-progress").textContent="Selected: "+libraryUI.file.name;
  $("dat-upload-form")?.classList.toggle("hidden",!catalogUI.enabled);
  $("dat-plan-form")?.addEventListener("submit",async event=>{
   event.preventDefault();const job=libraryUI.jobs.find(j=>j.id===libraryUI.selected);if(!job)return;
-  await libraryImportAction("/api/catalog/import-plan",{id:job.id,revision:job.revision,member:$("dat-member")?.value||"",platform:$("dat-platform").value});
+  await libraryImportAction("/api/catalog/import-plan",{id:job.id,revision:job.revision,member:$("dat-member")?.value||"",platform:$("dat-platform").value,history:!!$("dat-history")?.checked});
  });
- pane.querySelectorAll("[data-import-apply]").forEach(b=>b.addEventListener("click",()=>libraryImportAction("/api/catalog/import-apply",{id:selected.id,revision:selected.revision})));
+ pane.querySelectorAll("[data-import-apply]").forEach(b=>b.addEventListener("click",()=>libraryImportAction("/api/catalog/import-apply",{id:selected.id,revision:selected.revision,history:!!selected.summary?.history})));
  pane.querySelectorAll("[data-import-dismiss]").forEach(b=>b.addEventListener("click",async()=>{await libraryImportAction("/api/operations/dismiss",{id:selected.id,revision:selected.revision});}));
  pane.querySelectorAll("[data-import-fetch]").forEach(b=>b.addEventListener("click",()=>libraryFetchImported(selected)));
  pane.querySelectorAll("[data-import-open]").forEach(b=>b.addEventListener("click",async()=>{
@@ -267,6 +289,7 @@ function settingsListChange(fieldID,source,action){
  settingsChange(fieldID,selected);libraryRenderSettings();
 }
 function libraryRenderSettings(){
+ if(librarySettingsUI.selected==="history"){libraryRenderHistory();return;}
  if(librarySettingsUI.selected==="backups"){libraryRenderBackups();return;}
  const pane=$("settings-pane");
  if(!librarySettingsUI.sections){pane.innerHTML='<h1>Settings</h1><p>'+escapeHTML(librarySettingsUI.error||"Loading library settings…")+'</p>';return}
@@ -397,13 +420,14 @@ if($("theme-toggle"))libraryTheme(document.documentElement.dataset.theme||"dark"
 
 const backupUI={entries:[],loading:false,busy:false,error:""};
 function librarySettingsNavigation(){
- return '<nav class="settings-nav" aria-label="Settings sections">'+(librarySettingsUI.sections||[]).map(s=>'<button class="operation-row '+(s.id===librarySettingsUI.selected?'active':'')+'" data-settings-section="'+escapeAttr(s.id)+'">'+escapeHTML(s.title.startsWith("Connection · ")?sourceLabel(s.title.slice(13)):s.title)+(librarySettingsUI.drafts.has(s.id)?' · edited':'')+'</button>').join("")+'<button class="operation-row '+(librarySettingsUI.selected==="backups"?'active':'')+'" data-settings-section="backups">Backups</button></nav>';
+ return '<nav class="settings-nav" aria-label="Settings sections">'+(librarySettingsUI.sections||[]).map(s=>'<button class="operation-row '+(s.id===librarySettingsUI.selected?'active':'')+'" data-settings-section="'+escapeAttr(s.id)+'">'+escapeHTML(s.title.startsWith("Connection · ")?sourceLabel(s.title.slice(13)):s.title)+(librarySettingsUI.drafts.has(s.id)?' · edited':'')+'</button>').join("")+'<button class="operation-row '+(librarySettingsUI.selected==="backups"?'active':'')+'" data-settings-section="backups">Backups</button><button class="operation-row '+(librarySettingsUI.selected==="history"?'active':'')+'" data-settings-section="history">Catalog history</button></nav>';
 }
 function libraryBindSettingsNavigation(pane){
  pane.querySelectorAll("[data-settings-section]").forEach(button=>button.addEventListener("click",()=>{
-  if(backupUI.busy)return;
+  if(backupUI.busy||historyUI.applying)return;
   librarySettingsUI.selected=button.dataset.settingsSection;librarySettingsUI.error="";librarySettingsUI.notice="";
-  if(librarySettingsUI.selected==="backups")libraryLoadBackups();else libraryRenderSettings();
+  if(librarySettingsUI.selected==="history")libraryLoadHistory();
+  else if(librarySettingsUI.selected==="backups")libraryLoadBackups();else libraryRenderSettings();
  }));
 }
 function libraryOpenBackups(){librarySettingsUI.selected="backups";libraryNavigate("settings");return libraryLoadBackups();}

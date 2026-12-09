@@ -16,6 +16,7 @@ type mameFoldPlan struct {
 	report   arcaderepair.Report
 	work     string
 	keepWork bool
+	recorded bool
 }
 
 func prepareMAMEFold(root string, options Options) (*mameFoldPlan, error) {
@@ -66,9 +67,17 @@ func (plan *mameFoldPlan) finish(root string, options Options, result *PlatformR
 	} else if options.Review != nil {
 		blocked = "MAME snapshot groups are held during source-ID interactive review; use catalog fold --platform Arcade --details, then --apply"
 	}
-	applied := false
-	if options.Apply && blocked == "" && len(plan.report.Groups) > 0 {
+	applied := plan.recorded
+	if !applied && options.Apply && blocked == "" && len(plan.report.Groups) > 0 {
+		if options.History {
+			return fmt.Errorf("MAME history requested but the Arcade transaction did not publish")
+		}
 		options.Progress.Update("applying MAME fold", 0, len(plan.report.Groups), "checking files and updating set bindings")
+		if options.Context != nil {
+			if err := options.Context.Err(); err != nil {
+				return err
+			}
+		}
 		backup, err := arcaderepair.ApplyWithBackup(root, filepath.Join(plan.work, "review", "review.json"), options.KeepBackup)
 		if err != nil {
 			plan.keepWork = true

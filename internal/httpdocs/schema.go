@@ -95,7 +95,9 @@ func (s *Schemas) object(t reflect.Type) Schema {
 				for k, v := range obj["properties"].(Schema) {
 					props[k] = v
 				}
-				required = append(required, obj["required"].([]string)...)
+				if keys, ok := obj["required"].([]string); ok {
+					required = append(required, keys...)
+				}
 				continue
 			}
 		}

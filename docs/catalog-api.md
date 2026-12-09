@@ -9,6 +9,16 @@ authoritative database. Consumers include the
 after export API validation. Clients send the shared YAML profile unchanged,
 including LaunchBox preferences; use a current server that accepts these fields.
 
+### Native card compatibility
+
+See the [schema 2 workflow](catalog-v2.md#use-native-cards-in-a-trial-catalog).
+Records and manual choices can qualify a release with `edition`.
+Manual targets list `editions` and `variants`. The unqualified list omits
+duplicate release keys. An unverified filename can supply scoped suggestions
+on a skipped lookup input. It never supplies a verified input. Provider
+ownership includes observations stored on editions and releases, counted
+once per card for each provider ID and claim type.
+
 ## Serve a complete catalog for native-inventory lookups
 
 ```shell
@@ -25,6 +35,8 @@ The portable `/v1` consumer contracts remain read-only.
 
 The ordinary browser and `GET /api/game` show explicit saved game fields over a
 source overview, all saved descriptions, releases, variants and local media.
+For v2 cards, the media list includes active gamelist files referenced by
+the game or any of its editions. Unreferenced recovery files stay hidden.
 Provider observations stay separately inspectable; collapsed catalog YAML also
 retains unknown owner fields and release-specific overrides. The source-match
 badges/filter still describe provider coverage, not all available metadata.
@@ -55,6 +67,59 @@ completed work and recovery locations. Continuation rebuilds the remaining batch
 See [fold review](catalog-editing.md#let-fold-prepare-the-work) for lifetime,
 confirmation and recovery rules.
 
+Fold apply results include an `operation_id` for the batch and a `published`
+list when work was saved. Each row names the platform and its `applied`,
+`kept_separate` and optional `backups`. An ordinary platform publication adds
+its own `transaction_id` and the shared `operation_id`. MAME uses a separate
+binding-aware publication. A conflict after an earlier success returns the
+completed scope in `result` even on HTTP 409. Rebuild the plan for remaining
+work. IDs are returned even when history is off.
+
+`POST /api/catalog/fold-apply` accepts an optional boolean `history` (default
+`false`), independent of `keep_backup`. Set `history` to `true` to record
+merges and keep-separate decisions on the server. Recorded Arcade folds
+include the active MAME binding in the same reversal unit. Send the plan and
+decisions to `POST /api/catalog/fold-history` for per-platform `estimates`
+before apply. This leaves the review available. A later recording or publication failure can still leave
+earlier platforms saved. Use `result.published` to identify them and inspect
+[local history](catalog-backups.md#local-history) on disk to verify journal
+status.
+
+The editor accepts `history: true` for preview and save. Review
+`history.cost` before saving. For ordinary DAT uploads include the same
+choice in plan and apply. [Recorded fetch](fetch.md#reversible-fetch)
+stores the choice in its single-platform plan and reports one result per
+task. See [coverage and cost definitions](catalog-backups.md#local-history).
+
+### Catalog history and reversal
+
+The following routes require `serve --edit` and the server's usual access
+checks. Use same-origin JSON requests for POST.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/catalog/history?platform=Console&card=Example` | `entries` array. Both filters are optional. |
+| `GET /api/catalog/history-usage` | Counts and logical bytes for the entire journal. |
+| `POST /api/catalog/history-expire` | [Preview a cutoff and confirm its revision](catalog-backups.md#history-storage-and-expiration). Affects all platforms. |
+| `GET /api/catalog/history?id=<id>` | One transaction with changed paths and before/after evidence. |
+| `POST /api/catalog/history-preview` with `{"id":"<id>"}` | One transaction with eligibility, action and a revision when eligible. |
+| `POST /api/catalog/history-apply` | A `result` with the new transaction ID and publication status. |
+
+Select one platform transaction. Inspect `hold` if `eligible` is false.
+File evidence runs from the original before state to the after state.
+Reverse that order when displaying an undo or redo preview. Submit the
+preview's exact `id`, `action` and `revision` only after confirmation.
+
+```json
+{"id":"<id>","action":"undo","revision":"<preview-revision>","confirm":true,"keep_backup":false}
+```
+
+`keep_backup` is optional. For redo, preview the undo transaction ID and
+submit its returned `action` and `revision`. Each apply rechecks the current
+catalog under the writer lock. Check `result.published` even on HTTP 409.
+If publication succeeded, inspect the new transaction before proceeding.
+See [reversal rules](catalog-backups.md#inspect-and-reverse-a-transaction).
+
 ### Library settings
 
 Editable servers expose `GET/POST /api/catalog/settings`. GET returns sections,
@@ -78,8 +143,8 @@ The card has three tabs in both Library and Export preview:
   sizes, formats, payload kinds, CRC32, MD5, SHA-1 and SHA-256 when available.
   Expand a file to see complete selectable hashes and derivative IDs. Filter by
   exact release/variant or search filenames/hashes; Show more loads another page.
-  With **Edit card**, this tab provides release/fingerprint forms with Add, Remove,
-  reference reassignment and validation before Save; see [editing](catalog-editing.md#edit-releases-and-fingerprints).
+  With **Edit card**, this tab also manages editions, release membership,
+  physical discs and disc sets on native cards. See [editing](catalog-editing.md#edit-releases-and-fingerprints).
 - **Raw**: stored catalog YAML in Library; native XML template, media destinations
   and selected-field provenance in Export preview.
 
@@ -256,7 +321,13 @@ The response uses the Selection contract, with coverage reasons for empty result
 `rom` is a relative identity, never a server path. Cartridge proofs must agree
 with one release; explicit `game_binding: true` also permits a unique title/alias
 match. The client must establish and recheck the actual outer-file/payload relation.
-The API supplies neither ownership proof nor native frontend IDs.
+The lookup does not prove ROM ownership or supply native frontend IDs.
+
+`POST /v1/provider-ownership` takes a catalog `platform` and returns cross-card
+provider claims from its complete lookup scope and the catalog revision. It
+reads card metadata only and reuses the index until the catalog revision changes. A client can pass that
+`revision` to `POST /v1/lookup` to keep matching and provider filtering on
+the same catalog revision. A stale revision returns HTTP 409.
 
 Requests are limited to 32 MiB. The importer batches 100 native games by default,
 without a collection ceiling. One metadata index and selected stat-bound asset
@@ -302,7 +373,10 @@ boundaries and punctuation (apart from case and repeated whitespace). Thus
 `Ys I & II` cannot collapse into `Ys III`. Compact spelling remains a fallback
 when there is no complete-name match; compact collisions remain ambiguous.
 This applies to CHD metadata, catalog names and local/network export name binding.
-It changes recognition priority, not the verification strength of a name match.
+A name match still supplies metadata evidence only. With `game_binding: true`,
+a single CHD can fall back to a unique game title, explicit `aliases` entry or
+`alternate_titles` entry after release-name lookup. Conflicts remain ambiguous.
+Game aliases do not supply the edition or slot evidence required for packages.
 
 ## Catalog names for other formats
 
@@ -372,6 +446,24 @@ with an empty `release`/`variant`, observed `title_context` and an explicit meta
 basis. Saved catalog/provider aliases and unique shortened modified titles do not
 become verified release or variant identities. Directory M3Us may retain these
 members only when the complete observed edition keys agree after removing Disc.
+
+[Separately published add-ons](catalog-v2.md#separately-distributed-add-ons)
+are inventory only. Export can report `addon_for` and an `addon` candidate
+with its own card and qualified owner. Such inputs are `unsupported` for
+game export and carry no game binding or launch media. Inspect the reason
+for weak evidence. Consumer lookup cannot supply a game snapshot for
+these inputs. Browser metadata previews omit launch XML.
+
+For [single-slot releases](catalog-v2.md#one-disc-shared-by-two-editions)
+and [optional sets](catalog-v2.md#optional-disc-slots), `/v1/export`
+returns `disc_coverage`. A standalone image can match by `disc-hash`
+or `disc-chd-header`. The latter can also identify an original CHD
+playlist member. The client checks coverage against observed input counts,
+slot numbers and required positions. Consumer `/v1/lookup` still needs
+`game_binding` for CHDs. It returns an original set's metadata basis
+with no direct release proof. The CHD folder observation format still
+requires a consecutive sequence of at least two files. For an individual
+image, supply its file path.
 
 A header-only record returns its unchanged `disc`, physical size and metadata
 binding, without `payload`, `sha1` or an invented verified-dump claim. Bounded

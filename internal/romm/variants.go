@@ -9,28 +9,38 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"rommeta/internal/catalogmodel"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/exporter"
 )
 
 // DerivativeIdentity retains modification identity outside original provider data.
 type DerivativeIdentity struct {
-	OriginalTitle   string                 `json:"original_title,omitempty"`
-	DiscVariants    []exporter.DiscVariant `json:"disc_variants,omitempty"`
-	Variant         string                 `json:"variant"`
-	MetadataRelease string                 `json:"metadata_release"`
-	MatchedBy       string                 `json:"matched_by"`
-	Info            *exporter.VariantInfo  `json:"variant_info"`
+	OriginalTitle   string                  `json:"original_title,omitempty"`
+	OriginalEdition *OriginalEdition        `json:"original_edition,omitempty"`
+	DiscVariants    []DerivativeDiscVariant `json:"disc_variants,omitempty"`
+	Variant         string                  `json:"variant"`
+	MetadataRelease string                  `json:"metadata_release"`
+	MatchedBy       string                  `json:"matched_by"`
+	Info            *exporter.VariantInfo   `json:"variant_info"`
+}
+
+// OriginalEdition describes the role of the adjacent metadata_release key.
+type OriginalEdition struct {
+	Scope     string   `json:"scope"`
+	Mastering []string `json:"mastering,omitempty"`
+}
+
+type DerivativeDiscVariant struct {
+	exporter.DiscVariant
+	OriginalEdition *OriginalEdition `json:"original_edition,omitempty"`
 }
 
 func emptyProof(p VerificationProof) bool {
 	return p.Size == 0 && p.SHA1 == "" && p.SHA256 == "" && p.MD5 == "" && p.CRC32 == "" && len(p.Components) == 0
 }
 
-func snapshotVariant(r exporter.Record, gameRaw, fpRaw []byte, p VerificationProof) (*DerivativeIdentity, error) {
-	if len(r.DiscVariants) > 0 {
-		return snapshotVariantCHDGroup(r, gameRaw, fpRaw, p)
-	}
+func snapshotVariant(r exporter.Record, gameRaw, fpRaw []byte, p VerificationProof, native bool) (*DerivativeIdentity, error) {
 	if r.Status != "matched" || r.Variant == "" || r.Release != "" {
 		return nil, fmt.Errorf("invalid derivative identity")
 	}
@@ -38,7 +48,7 @@ func snapshotVariant(r exporter.Record, gameRaw, fpRaw []byte, p VerificationPro
 	if err != nil {
 		return nil, err
 	}
-	chain, base, err := catalogyaml.VariantChain(g.Root(), r.Variant)
+	chain, base, byName, err := catalogmodel.SelectedVariants(g.Root(), r.Variant, native)
 	if err != nil {
 		return nil, err
 	}
@@ -49,16 +59,8 @@ func snapshotVariant(r exporter.Record, gameRaw, fpRaw []byte, p VerificationPro
 	if r.MetadataRelease != metadataRelease {
 		return nil, fmt.Errorf("variant metadata release differs from its base or game metadata selection")
 	}
-	all, err := catalogyaml.Variants(g.Root())
-	if err != nil {
-		return nil, err
-	}
-	byName := map[string]catalogyaml.Variant{}
-	for _, v := range all {
-		byName[v.Name] = v
-	}
 	v := byName[r.Variant]
-	info := &exporter.VariantInfo{Kind: v.Kind, BasedOn: v.BasedOn, Chain: chain, Group: v.Group, Version: v.Version}
+	info := &exporter.VariantInfo{Title: v.Title, Kind: v.Kind, BasedOn: v.BasedOn, Chain: chain, Group: v.Group, Version: v.Version}
 	for _, name := range chain {
 		ancestor := byName[name]
 		if len(info.Languages) == 0 {
@@ -82,9 +84,13 @@ func snapshotVariant(r exporter.Record, gameRaw, fpRaw []byte, p VerificationPro
 	var expected []exporter.PayloadProof
 	headerMatch := false
 	err = catalogyaml.Sequence(items, func(item *yaml.Node) error {
-		_, variant, err := catalogyaml.FingerprintTarget(g.Root(), item)
-		if err != nil {
-			return err
+		// projectOwner already validated and selected native fingerprints.
+		// The legacy checker expects a scalar based_on and a shared namespace.
+		variant := catalogyaml.Scalar(catalogyaml.Value(item, "variant"))
+		if !native {
+			if _, _, err := catalogyaml.FingerprintTarget(g.Root(), item); err != nil {
+				return err
+			}
 		}
 		if variant != r.Variant {
 			return nil
@@ -124,32 +130,56 @@ func snapshotVariant(r exporter.Record, gameRaw, fpRaw []byte, p VerificationPro
 	default:
 		return nil, fmt.Errorf("unsupported derivative proof %q", r.MatchedBy)
 	}
-	return &DerivativeIdentity{Variant: r.Variant, MetadataRelease: metadataRelease, MatchedBy: r.MatchedBy, Info: info}, nil
+	identity := &DerivativeIdentity{Variant: r.Variant, MetadataRelease: metadataRelease, MatchedBy: r.MatchedBy, Info: info}
+	if translationIdentity(info) {
+		title, mastering := exporter.OriginalGameDisplay(g.Root(), metadataRelease)
+		identity.OriginalTitle = title
+		switch {
+		case base != "":
+			identity.OriginalEdition = &OriginalEdition{Scope: "declared-base", Mastering: mastering}
+		case metadataRelease != "":
+			identity.OriginalEdition = &OriginalEdition{Scope: "metadata-default"}
+		}
+	}
+	return identity, nil
 }
 
-func snapshotVariantCHDGroup(r exporter.Record, gameRaw, fpRaw []byte, p VerificationProof) (*DerivativeIdentity, error) {
+func snapshotVariantCHDGroup(r exporter.Record, gameRaw, fpRaw []byte, p VerificationProof, native bool) (*DerivativeIdentity, error) {
 	if r.Status != "matched" || r.MatchedBy != "variant-chd-header" || r.Release != "" || r.Payload != nil || r.Catalog != nil || r.SHA1 != "" || len(r.Playlist) > 0 || !emptyProof(p) || !exporter.ValidDiscObservation(r.ROM, r.Size, r.Disc) || !r.Disc.Directory || len(r.DiscVariants) != len(r.Disc.Files) {
 		return nil, fmt.Errorf("invalid derivative CHD group")
 	}
 	var first *DerivativeIdentity
+	members := make([]DerivativeDiscVariant, 0, len(r.DiscVariants))
 	for i, member := range r.DiscVariants {
 		file := r.Disc.Files[i]
 		if member.Name != file.Name {
 			return nil, fmt.Errorf("derivative member differs from observed disc")
 		}
 		child := exporter.Record{Status: "matched", MatchedBy: "variant-chd-header", ROM: path.Join(r.ROM, file.Name), Size: file.Size, Game: r.Game, Variant: member.Variant, MetadataRelease: member.MetadataRelease, VariantInfo: member.Info, Disc: &exporter.DiscObservation{Kind: r.Disc.Kind, Files: []exporter.DiscFile{file}}}
-		identity, err := snapshotVariant(child, gameRaw, fpRaw, VerificationProof{})
+		// Each member can have a distinct chain and fingerprint. The
+		// first member's projected document cannot validate another one.
+		game, fp := gameRaw, fpRaw
+		if native {
+			child.Edition = r.Edition
+			var err error
+			game, fp, err = projectOwner(child, gameRaw, fpRaw, VerificationProof{})
+			if err != nil {
+				return nil, fmt.Errorf("derivative disc %s: %w", file.Name, err)
+			}
+		}
+		identity, err := snapshotVariant(child, game, fp, VerificationProof{}, native)
 		if err != nil {
 			return nil, fmt.Errorf("derivative disc %s: %w", file.Name, err)
 		}
 		if first == nil {
 			first = identity
 		}
+		members = append(members, DerivativeDiscVariant{DiscVariant: member, OriginalEdition: identity.OriginalEdition})
 	}
 	if first == nil || r.Variant != first.Variant || r.MetadataRelease != first.MetadataRelease || !reflect.DeepEqual(r.VariantInfo, first.Info) {
 		return nil, fmt.Errorf("CHD group metadata differs from its first member")
 	}
-	first.DiscVariants = append([]exporter.DiscVariant(nil), r.DiscVariants...)
+	first.DiscVariants = members
 	return first, nil
 }
 

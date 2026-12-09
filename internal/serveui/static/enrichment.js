@@ -5,11 +5,11 @@ const enrichmentStates={pending:"Waiting",queued:"Queued",running:"Running",read
 const enrichmentStages={starting:"Starting source",matching:"Matching games",scanning:"Reading catalog",reading:"Reading catalog",downloading:"Downloading",files:"Downloading files",indexing:"Updating library index",complete:"Complete"};
 function enrichmentKey(job){return job.source+":"+job.type}
 function enrichmentSelected(){return enrichmentUI.draft?.choices.filter(c=>c.available&&enrichmentUI.draft.selected.has(enrichmentKey(c)))||[]}
-async function enrichmentOpen(platform=state.platform,previous,concurrency=0){
+async function enrichmentOpen(platform=state.platform,previous,concurrency=0,history=false){
  if(!catalogUI.enabled)return;
  if(typeof catalogLeaveInline==="function"&&!catalogLeaveInline())return;
  const platforms=Array.isArray(platform)?platform:platform?[platform]:[];
- enrichmentUI.draft={platform:platforms[0]||"",platforms,concurrency,loading:false,choices:[],selected:new Set(previous?.map(enrichmentKey)||[])};
+ enrichmentUI.draft={platform:platforms[0]||"",platforms,concurrency,history,loading:false,choices:[],selected:new Set(previous?.map(enrichmentKey)||[])};
  enrichmentUI.error="";libraryUI.selected="";libraryNavigate("operations");
  await enrichmentLoadChoices(!previous);
 }
@@ -42,13 +42,15 @@ function enrichmentWizard(){
  (choices.some(c=>c.reason)?'<small>'+escapeHTML([...new Set(choices.map(c=>c.reason).filter(Boolean))].join(" "))+'</small>':"")+'</div>';
  }).join("")+'</div>')+
  '<label class="enrichment-workers">Parallel requests / downloads<select id="enrichment-concurrency">'+[0,1,2,4,8,16,32].map(n=>'<option value="'+n+'" '+(f.concurrency===n?'selected':'')+'>'+(n?n+' worker'+(n===1?'':'s'):'Library / provider defaults')+'</option>').join("")+'</select><small>Applied within each source task. Provider limits still apply.</small></label>'+
- '<p class="secondary">Unsupported platforms are skipped.</p><div class="operation-actions"><button type="submit" class="catalog-primary" id="enrichment-prepare" '+(!selected.length||f.loading?'disabled':'')+'>'+(enrichmentUI.busy?'Preparing…':'Review tasks')+'</button><button type="button" class="tab-button" id="enrichment-defaults">Use library defaults</button></div></fieldset></form></section>';
+ '<label><input type="checkbox" id="enrichment-history" '+(f.history?'checked ':'')+(f.platforms.length!==1&&!f.history?'disabled':'')+'> Record catalog changes in history</label>'+
+ (f.history&&f.platforms.length!==1?'<p class="operation-error">Select one platform or turn off history.</p>':'<p class="secondary">History is available for a single platform.</p>')+
+ '<p class="secondary">Unsupported platforms are skipped.</p><div class="operation-actions"><button type="submit" class="catalog-primary" id="enrichment-prepare" '+(!selected.length||f.loading||f.history&&f.platforms.length!==1?'disabled':'')+'>'+(enrichmentUI.busy?'Preparing…':'Review tasks')+'</button><button type="button" class="tab-button" id="enrichment-defaults">Use library defaults</button></div></fieldset></form></section>';
 }
 async function enrichmentPrepare(event){
  event?.preventDefault();if(enrichmentUI.busy||enrichmentUI.draft.loading||!enrichmentSelected().length)return;
  const f=enrichmentUI.draft,jobs=enrichmentSelected().map(c=>({source:c.source,type:c.type}));
  enrichmentUI.busy=true;enrichmentUI.error="";libraryRenderOperations(true);
- try{const op=await catalogPost("/api/catalog/enrichment-plan",{platform:f.platforms[0],platforms:f.platforms,revision:f.revision,concurrency:f.concurrency,jobs});enrichmentUI.draft=null;libraryRememberJob(op);}
+ try{const op=await catalogPost("/api/catalog/enrichment-plan",{platform:f.platforms[0],platforms:f.platforms,revision:f.revision,concurrency:f.concurrency,history:f.history,jobs});enrichmentUI.draft=null;libraryRememberJob(op);}
  catch(error){enrichmentUI.error=error.message;}
  finally{enrichmentUI.busy=false;libraryRenderOperations(true);libraryPollOperations();}
 }
@@ -76,6 +78,7 @@ function enrichmentTaskResult(t){
  const c=t.counts||{};
  return '<p>'+operationStatus(t.state,enrichmentStates[t.state]||t.state)+'</p>'+
  (["pending","running","skipped"].includes(t.state)?"":'<dl class="operation-facts">'+(t.type==="metadata"?'<dt>Matched</dt><dd>'+formatNumber(c.matched||0)+'</dd><dt>Not found</dt><dd>'+formatNumber(c.not_found||0)+'</dd><dt>Files written</dt><dd>'+formatNumber(c.written||0)+'</dd>':'<dt>Downloaded</dt><dd>'+formatNumber(c.downloaded||0)+'</dd>')+'<dt>Existing</dt><dd>'+formatNumber(c.existing||0)+'</dd><dt>Failed</dt><dd>'+formatNumber(c.failed||0)+'</dd></dl>')+
+ (t.history?.published?'<p>History '+escapeHTML(t.history.id)+' · '+operationBytes(t.history.cost.new_bytes)+' new · '+operationBytes(t.history.cost.reused_bytes)+' reused · '+operationBytes(t.history.cost.peak_bytes)+' estimated peak</p>':t.history&&!t.error?'<p>No catalog changes.</p>':"")+
  (t.error?'<p class="operation-error">'+escapeHTML(t.error)+'</p>':"");
 }
 function enrichmentRetryAction(job,task,index){
@@ -101,6 +104,7 @@ function enrichmentDetail(job){
  const queue=libraryUI.jobs.filter(j=>j.state==="queued").sort((a,b)=>(a.queued_at||"").localeCompare(b.queued_at||""));
  return '<article class="operation-detail enrichment-detail">'+operationDismiss(job,"",true)+'<div class="operation-eyebrow">FETCH METADATA · '+operationStatus(job.state,enrichmentStates[job.state]||job.state)+'</div><h2>'+escapeHTML(platforms.length===1?platforms[0]:platforms.length+" platforms")+'</h2>'+
  (platforms.length>1?'<details><summary>Selected platforms</summary><ul>'+platforms.map(p=>'<li>'+escapeHTML(p)+'</li>').join("")+'</ul></details>':"")+
+ (e.history?'<p class="secondary">One history entry per changed task. Initial staging estimate per task is '+operationBytes(e.stage_bytes||0)+'. Download and recovery sizes depend on provider results. Undo excludes quota, caches, configuration and reports.</p>':"")+
  (queued?'<p class="queue-status" role="status">Queue position '+Math.max(1,queue.findIndex(j=>j.id===job.id)+1)+'</p>':ready?'<p>'+(willQueue?'Ready to join the queue.':'Ready to fetch.')+'</p>':'<p>'+finished+' / '+e.jobs.length+' tasks finished</p>')+
  '<div class="enrichment-layout"><nav aria-label="Fetch stages"><ol class="enrichment-tasks">'+e.jobs.map((t,i)=>'<li><button class="enrichment-stage '+(i===index?'active':'')+'" data-enrichment-task="'+i+'"><span>'+escapeHTML(sourceLabel(t.source))+' · '+enrichmentTypes[t.type]+'</span>'+(platforms.length>1?'<small>'+escapeHTML(t.platform)+'</small>':"")+'<span>'+operationStatus(t.state,enrichmentStates[t.state]||t.state)+'</span></button></li>').join("")+'</ol></nav><section class="enrichment-stage-detail"><h3>'+escapeHTML(task?sourceLabel(task.source)+" · "+enrichmentTypes[task.type]:"Tasks")+'</h3>'+
  (task?'<p class="secondary">'+escapeHTML(task.platform||job.platform)+' · '+(task.workers||1)+' worker'+((task.workers||1)===1?'':'s')+'</p>'+((job.state==="enriching"&&index===e.current)?enrichmentProgress(job):enrichmentTaskResult(task)+enrichmentRetryAction(job,task,index)):"")+
@@ -114,12 +118,13 @@ function enrichmentBind(selected){
  document.querySelectorAll("[data-enrichment-retry-open]").forEach(b=>b.addEventListener("click",()=>{libraryUI.selected=b.dataset.enrichmentRetryOpen;libraryRenderOperations(true);}));
  document.querySelectorAll("[data-enrichment-platform]").forEach(input=>input.addEventListener("change",()=>{const f=enrichmentUI.draft,p=input.dataset.enrichmentPlatform;if(input.checked)f.platforms.push(p);else f.platforms=f.platforms.filter(v=>v!==p);enrichmentLoadChoices(!f.choices.length);}));
  document.querySelectorAll("[data-enrichment-platforms]").forEach(b=>b.addEventListener("click",()=>{enrichmentUI.draft.platforms=b.dataset.enrichmentPlatforms==="all"?state.platforms.map(p=>p.platform):[];enrichmentLoadChoices(!enrichmentUI.draft.choices.length);}));
- document.querySelectorAll("[data-enrichment-choice]").forEach(input=>input.addEventListener("change",()=>{const f=enrichmentUI.draft,key=input.dataset.enrichmentChoice;input.checked?f.selected.add(key):f.selected.delete(key);$("enrichment-prepare").disabled=!enrichmentSelected().length;}));
+ document.querySelectorAll("[data-enrichment-choice]").forEach(input=>input.addEventListener("change",()=>{const f=enrichmentUI.draft,key=input.dataset.enrichmentChoice;input.checked?f.selected.add(key):f.selected.delete(key);$("enrichment-prepare").disabled=!enrichmentSelected().length||f.history&&f.platforms.length!==1;}));
+ $("enrichment-history")?.addEventListener("change",e=>{enrichmentUI.draft.history=e.target.checked;libraryRenderOperations(true);});
  $("enrichment-concurrency")?.addEventListener("change",e=>{enrichmentUI.draft.concurrency=Number(e.target.value);});
  $("enrichment-plan-form")?.addEventListener("submit",enrichmentPrepare);
  $("enrichment-defaults")?.addEventListener("click",()=>{const f=enrichmentUI.draft;f.selected=new Set(f.choices.filter(c=>c.available&&c.default).map(enrichmentKey));f.concurrency=0;libraryRenderOperations(true);});
  document.querySelectorAll("[data-enrichment-start]").forEach(b=>b.addEventListener("click",async()=>{b.disabled=true;b.textContent=enrichmentWillQueue(selected)?"Adding to queue…":"Starting…";await libraryImportAction("/api/catalog/enrichment-start",{id:selected.id,revision:selected.revision});}));
- document.querySelectorAll("[data-enrichment-retry]").forEach(b=>b.addEventListener("click",()=>enrichmentOpen(selected.enrichment.platforms||[selected.platform],selected.enrichment.jobs,selected.enrichment.concurrency||0)));
+ document.querySelectorAll("[data-enrichment-retry]").forEach(b=>b.addEventListener("click",()=>enrichmentOpen(selected.enrichment.platforms||[selected.platform],selected.enrichment.jobs,selected.enrichment.concurrency||0,!!selected.enrichment.history)));
  document.querySelectorAll("[data-enrichment-task]").forEach(b=>b.addEventListener("click",()=>{enrichmentUI.tasks.set(selected.id,Number(b.dataset.enrichmentTask));libraryRenderOperations(true);}));
  document.querySelectorAll("[data-enrichment-follow]").forEach(b=>b.addEventListener("click",()=>{enrichmentUI.tasks.delete(selected.id);libraryRenderOperations(true);}));
  document.querySelectorAll("[data-enrichment-new]").forEach(b=>b.addEventListener("click",()=>enrichmentOpen([])));

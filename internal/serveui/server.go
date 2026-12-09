@@ -15,9 +15,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"rommeta/internal/catalogaccess"
 	"rommeta/internal/catalogcache"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogmodel"
 	"rommeta/internal/catalogrules"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogstate"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/curation"
@@ -84,12 +87,18 @@ func HandlerWithEditing(dataRoot string, allowEdit bool) (http.Handler, error) {
 	mux.HandleFunc("/api/catalog", server.catalogCapabilities)
 	mux.HandleFunc("/api/catalog/settings", server.librarySettings)
 	mux.HandleFunc("/api/catalog/backups", server.backups)
+	mux.HandleFunc("/api/catalog/history", server.catalogHistory)
+	mux.HandleFunc("/api/catalog/history-usage", server.historyUsage)
+	mux.HandleFunc("/api/catalog/history-expire", server.historyExpire)
+	mux.HandleFunc("/api/catalog/history-preview", server.historyPreview)
+	mux.HandleFunc("/api/catalog/history-apply", server.historyApply)
 	mux.HandleFunc("/api/catalog/curation", server.curationSources)
 	mux.HandleFunc("/api/catalog/edit", server.catalogEdit)
 	mux.HandleFunc("/api/catalog/edit-preview", server.catalogEditPreview)
 	mux.HandleFunc("/api/catalog/fold-plan", server.foldPlan)
 	mux.HandleFunc("/api/catalog/fold-preview", server.foldPreview)
 	mux.HandleFunc("/api/catalog/fold-apply", server.foldApply)
+	mux.HandleFunc("/api/catalog/fold-history", server.foldHistoryCost)
 	mux.HandleFunc("/api/catalog/fold-discard", server.foldDiscard)
 	server.handler = mux
 	return server, nil
@@ -120,6 +129,35 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// History diagnosis remains available after an interrupted migration.
+	// Applying an inverse acquires its own writer guard in the shared service.
+	var err error
+	switch r.URL.Path {
+	case "/api/catalog/history", "/api/catalog/history-usage":
+	case "/api/catalog/history-apply", "/api/catalog/fold-apply":
+		err = catalogaccess.Check(s.root)
+	case "/api/catalog/edit":
+		if r.Method == http.MethodGet {
+			var release func()
+			release, err = catalogaccess.Read(s.root)
+			if err == nil {
+				defer release()
+			}
+		} else {
+			err = catalogaccess.Check(s.root)
+		}
+	default:
+		var release func()
+		release, err = catalogaccess.Read(s.root)
+		if err == nil {
+			defer release()
+		}
+	}
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, http.StatusServiceUnavailable, errors.New("catalog temporarily unavailable during migration"))
+		return
+	}
 	s.handler.ServeHTTP(w, r)
 }
 
@@ -193,7 +231,7 @@ func (s *server) games(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, folder := range folders {
-		if !safeCatalogName(folder) || catalogrules.IsIgnoredGameFolder(folder) {
+		if !s.safeGameName(platform, folder) || catalogrules.IsIgnoredGameFolder(folder) {
 			writeError(w, http.StatusBadRequest, errors.New("invalid game folder"))
 			return
 		}
@@ -236,22 +274,32 @@ func (s *server) game(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	// Browser state reports the stored default, not the cache reader's implicit
-	// first-release fallback used by older consumers.
-	found.DefaultRelease = strings.TrimSpace(catalogyaml.Scalar(catalogyaml.Value(document.Root(), "default_release")))
 	media, err := localMediaFiles(s.root, found.Path, document)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	blocks := sourceBlocks(document, found.SourceStats)
+	discSets, err := catalogyaml.DiscSets(document.Root())
+	if found.SchemaVersion == 2 {
+		discSets = found.NativeDiscSets
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	profileRoot, blocks, err := browserProfile(document, found.SourceStats)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	registry, _ := curation.Load(s.root) // Labels are optional; malformed names must not hide the card.
 	writeJSON(w, gameResponse{
+		DiscSets:        discSets,
 		SourceLabels:    registry.Labels(),
 		Game:            found,
 		HasMetadata:     gameHasMetadata(found),
 		MissingMetadata: !gameHasMetadata(found),
-		Profile:         libraryProfile(document.Root(), firstNonEmpty(found.Title, found.Folder), found.Platform, blocks),
+		Profile:         libraryProfile(profileRoot, firstNonEmpty(found.Title, found.Folder), found.Platform, blocks),
 		CatalogYAML:     renderCatalog(document.Root()),
 		CatalogFields:   catalogFields(document.Root()),
 		SourceBlocks:    blocks,
@@ -356,10 +404,12 @@ type gamesResponse struct {
 }
 
 type gameListItem struct {
+	AddonFor            string                    `json:"addon_for,omitempty"`
 	SummaryLoaded       bool                      `json:"summary_loaded,omitempty"`
 	SummaryError        string                    `json:"summary_error,omitempty"`
 	Folder              string                    `json:"folder"`
 	Title               string                    `json:"title,omitempty"`
+	DefaultEdition      string                    `json:"default_edition,omitempty"`
 	DefaultRelease      string                    `json:"default_release,omitempty"`
 	VariantCount        int                       `json:"variant_count,omitempty"`
 	ReleaseCount        int                       `json:"release_count,omitempty"`
@@ -371,15 +421,16 @@ type gameListItem struct {
 }
 
 type gameResponse struct {
-	SourceLabels    map[string]string `json:"source_labels,omitempty"`
-	CatalogFields   map[string]any    `json:"catalog_fields"`
-	CatalogYAML     string            `json:"catalog_yaml"`
-	Game            catalogcache.Game `json:"game"`
-	HasMetadata     bool              `json:"has_metadata"`
-	MissingMetadata bool              `json:"missing_metadata"`
-	Profile         gameProfile       `json:"profile"`
-	SourceBlocks    []sourceBlock     `json:"source_blocks"`
-	LocalMedia      []localMediaFile  `json:"local_media"`
+	DiscSets        []catalogyaml.DiscSet `json:"disc_sets,omitempty"`
+	SourceLabels    map[string]string     `json:"source_labels,omitempty"`
+	CatalogFields   map[string]any        `json:"catalog_fields"`
+	CatalogYAML     string                `json:"catalog_yaml"`
+	Game            catalogcache.Game     `json:"game"`
+	HasMetadata     bool                  `json:"has_metadata"`
+	MissingMetadata bool                  `json:"missing_metadata"`
+	Profile         gameProfile           `json:"profile"`
+	SourceBlocks    []sourceBlock         `json:"source_blocks"`
+	LocalMedia      []localMediaFile      `json:"local_media"`
 }
 
 type sourceBlock struct {
@@ -417,12 +468,13 @@ func listPlatforms(root string) ([]platformItem, error) {
 			continue
 		}
 		item := platformItem{Platform: entry.Name()}
-		games, err := catalogfs.ReadDir(filepath.Join(platformRoot, entry.Name()))
+		platformPath := filepath.Join(platformRoot, entry.Name())
+		games, err := catalogfs.ReadDir(platformPath)
 		if err != nil {
 			return nil, err
 		}
 		for _, game := range games {
-			if isCatalogGameEntry(game) {
+			if catalogfs.IsCardDir(platformPath, game) && !catalogrules.IsIgnoredGameFolder(game.Name()) {
 				item.GameCount++
 			}
 		}
@@ -442,7 +494,7 @@ func listGameNames(root, platform string) ([]gameListItem, error) {
 	}
 	var result []gameListItem
 	for _, entry := range entries {
-		if !isCatalogGameEntry(entry) {
+		if !catalogfs.IsCardDir(platformPath, entry) || catalogrules.IsIgnoredGameFolder(entry.Name()) {
 			continue
 		}
 		result = append(result, gameListItem{Folder: entry.Name()})
@@ -461,23 +513,18 @@ func sortGameItems(result []gameListItem) {
 	})
 }
 
-func isCatalogGameEntry(entry os.DirEntry) bool {
-	return entry.IsDir() &&
-		!strings.HasPrefix(entry.Name(), ".") &&
-		!strings.HasPrefix(entry.Name(), "_") &&
-		!catalogrules.IsIgnoredGameFolder(entry.Name())
-}
-
 func readGameListItem(root, platform, folder string) (gameListItem, error) {
-	game, document, err := catalogcache.ReadGameDocument(root, platform, folder)
+	game, _, err := catalogcache.ReadGameDocument(root, platform, folder)
 	if err != nil {
 		return gameListItem{}, err
 	}
 	item := gameListItem{
+		AddonFor:            game.AddonFor,
 		SummaryLoaded:       true,
 		Folder:              folder,
 		Title:               game.Title,
-		DefaultRelease:      strings.TrimSpace(catalogyaml.Scalar(catalogyaml.Value(document.Root(), "default_release"))),
+		DefaultRelease:      game.DefaultRelease,
+		DefaultEdition:      game.DefaultEdition,
 		ReleaseCount:        len(game.Releases),
 		VariantCount:        len(game.Variants),
 		SourceStats:         game.SourceStats,
@@ -495,12 +542,15 @@ func gameHasMetadata(game catalogcache.Game) bool {
 }
 
 func sourceBlocks(document *catalogyaml.Document, stats []catalogcache.SourceStat) []sourceBlock {
+	return sourceBlocksAt(document.Root(), stats)
+}
+func sourceBlocksAt(root *yaml.Node, stats []catalogcache.SourceStat) []sourceBlock {
 	statsBySource := map[string]catalogcache.SourceStat{}
 	for _, stat := range stats {
 		statsBySource[stat.Source] = stat
 	}
 	var result []sourceBlock
-	_ = catalogyaml.Mapping(catalogyaml.Value(document.Root(), "sources"), func(source string, stanza *yaml.Node) error {
+	_ = catalogyaml.Mapping(catalogyaml.Value(root, "sources"), func(source string, stanza *yaml.Node) error {
 		stat := statsBySource[source]
 		matches := parseSourceMatchesNode(stanza)
 		result = append(result, sourceBlock{
@@ -718,4 +768,58 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// Derive the ordinary profile from a single edition. Never fold observations
+// from other editions, variants or ambiguous release scopes into this view.
+// The editor and raw panel continue to use the original document.
+func browserProfile(doc *catalogyaml.Document, stats []catalogcache.SourceStat) (*yaml.Node, []sourceBlock, error) {
+	root := doc.Root()
+	version, err := catalogschema.ExplicitNodeVersion(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	if version != 2 {
+		return root, sourceBlocks(doc, stats), nil
+	}
+	data, err := doc.Marshal()
+	if err != nil {
+		return nil, nil, err
+	}
+	card, err := catalogmodel.Decode("", data, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	ed, release, ok := card.Default()
+	if !ok {
+		ed = card.Game.DefaultEdition
+		if ed == "" && len(card.Game.Editions) == 1 {
+			for k := range card.Game.Editions {
+				ed = k
+			}
+		}
+	}
+	view, err := catalogmodel.Projection(card, ed, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = catalogyaml.Mapping(catalogyaml.Value(view, "sources"), func(_ string, src *yaml.Node) error {
+		matches := catalogyaml.Value(src, "matches")
+		if matches == nil {
+			return nil
+		}
+		kept := matches.Content[:0]
+		for _, m := range matches.Content {
+			if key := catalogyaml.Scalar(catalogyaml.Value(m, "release")); key == "" || key == release {
+				kept = append(kept, m)
+			}
+		}
+		matches.Content = kept
+		return nil
+	})
+	blocks := sourceBlocksAt(view, stats)
+	for i := range blocks {
+		blocks[i].MatchCount = len(blocks[i].Matches)
+	}
+	return view, blocks, nil
 }

@@ -2,6 +2,7 @@ package igdb
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -31,7 +32,9 @@ import (
 
 // ImportOptions controls IGDB metadata enrichment.
 type ImportOptions struct {
-	VerifyPlatform   bool // Resolve provider identity before any game lookup or write.
+	Maintenance      *Maintenance
+	VerifyPlatform   bool   // Resolve provider identity before any game lookup or write.
+	CatalogRoot      string // Optional isolated catalog. Credentials, caches and reports stay under DataRoot.
 	DataRoot         string
 	Platform         string
 	PlatformRegistry *platformnames.Registry
@@ -327,7 +330,7 @@ func Import(options ImportOptions) (ImportResult, error) {
 			progress(snapshot)
 		}
 	})
-	platformCount, gameCount, err := streamCatalogGames(dataRoot, options.Platform, "igdb", options.ForceOverwrite, streamProgress, func(game catalogGame) error {
+	platformCount, gameCount, err := streamCatalogGames(cmp.Or(options.CatalogRoot, dataRoot), options.Platform, "igdb", options.ForceOverwrite, streamProgress, func(game catalogGame) error {
 		if !options.ForceOverwrite && catalogcache.HasSource(game.Sources, "igdb") {
 			result.SkippedExistingCount++
 			return nil

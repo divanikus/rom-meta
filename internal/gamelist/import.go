@@ -18,6 +18,8 @@ import (
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/atomicfile"
 	"rommeta/internal/catalogfs"
+	"rommeta/internal/catalogmodel"
+	"rommeta/internal/catalogschema"
 	"rommeta/internal/catalogyaml"
 	"rommeta/internal/platformnames"
 	"rommeta/internal/regions"
@@ -36,6 +38,7 @@ type Observation struct {
 	Path        string `json:"path"`
 	Status      string `json:"status"`
 	Game        string `json:"game,omitempty"`
+	Edition     string `json:"edition,omitempty"`
 	Release     string `json:"release,omitempty"`
 	MatchMethod string `json:"match_method,omitempty"`
 	MD5Status   string `json:"md5_status,omitempty"`
@@ -61,14 +64,17 @@ type Result struct {
 	Observations []Observation `json:"observations"`
 	Backup       string        `json:"backup,omitempty"`
 }
-type target struct{ game, release, variant string }
+type target struct{ game, edition, release, disc, variant string }
 type card struct {
-	original    []byte
-	doc         *catalogyaml.Document
-	media       map[string]asset
-	renames     map[string]string
-	mediaHashes map[string]string
-	remove      []string
+	original     []byte
+	doc          *catalogyaml.Document
+	native       *catalogmodel.Card
+	fingerprints []byte
+	mediaFolders map[string]map[string]*nativeMediaFile
+	media        map[string]asset
+	renames      map[string]string
+	mediaHashes  map[string]string
+	remove       []string
 }
 type asset struct {
 	input, digest string
@@ -182,7 +188,10 @@ func Import(o Options) (result Result, err error) {
 		return result, fmt.Errorf("--nes-rom-root is only supported for the NES platform")
 	}
 	platformRoot := filepath.Join(root, "platforms", platform)
-	folders, err := catalogfs.ReadDir(platformRoot)
+	if err = checkParents(root, platformRoot); err != nil {
+		return result, err
+	}
+	version, err := catalogschema.DetectPlatformVersion(platformRoot)
 	if err != nil {
 		return result, err
 	}
@@ -193,6 +202,7 @@ func Import(o Options) (result Result, err error) {
 	hashIndex := map[string][]target{}
 	fingerprintSizes := map[target]int64{}
 	cards := map[string]*card{}
+	prior := map[string][]target{}
 	add := func(name string, t target) {
 		k := nameKey(name)
 		if k == "" {
@@ -208,39 +218,22 @@ func Import(o Options) (result Result, err error) {
 			addTarget(legacyIndex, key, t)
 		}
 	}
-	for _, folder := range folders {
-		if !folder.IsDir() || strings.HasPrefix(folder.Name(), ".") {
-			continue
+	if version == 2 {
+		cards, err = readNativeCards(platformRoot)
+		if err != nil {
+			return result, err
 		}
-		game := filepath.Join(platformRoot, folder.Name())
-		body, e := catalogfs.ReadFile(filepath.Join(game, "game.yaml"))
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil {
-			return result, e
-		}
-		doc, e := catalogyaml.Parse(body)
-		if e != nil {
-			return result, fmt.Errorf("%s: %w", game, e)
-		}
-		cards[game] = &card{original: body, doc: doc, media: map[string]asset{}}
-		if o.MatchMD5 {
-			if e = addMD5Targets(hashIndex, fingerprintSizes, game, doc); e != nil {
-				return result, e
+		for game, c := range cards {
+			indexNativeNames(game, &c.native.Game, add, index)
+			indexNativeObservations(game, source, in.origin, &c.native.Game, prior)
+			if o.MatchMD5 {
+				indexNativeHashes(game, c.native.Fingerprints, hashIndex, fingerprintSizes)
 			}
 		}
-		e = catalogyaml.Mapping(catalogyaml.Value(doc.Root(), "releases"), func(release string, node *yaml.Node) error {
-			t := target{game: game, release: release}
-			add(release, t)
-			for _, alias := range catalogyaml.Strings(catalogyaml.Value(node, "aliases")) {
-				add(alias, t)
-			}
-			add(catalogyaml.Scalar(catalogyaml.Value(catalogyaml.Value(node, "authority"), "entry_name")), t)
-			return nil
-		})
-		if e != nil {
-			return result, e
+	} else {
+		cards, err = readLegacyCards(platformRoot, add, hashIndex, fingerprintSizes, o.MatchMD5)
+		if err != nil {
+			return result, err
 		}
 	}
 	legacyHashes := map[string][]target{}
@@ -285,21 +278,45 @@ func Import(o Options) (result Result, err error) {
 		}
 		t := candidates[0]
 		c := cards[t.game]
+		if c.native != nil {
+			status := ""
+			if t.disc != "" || t.variant != "" || derivativeLabel(ref) {
+				status = "target-needs-review"
+			} else if old := prior[ref]; len(old) > 0 && (len(old) != 1 || old[0] != t) {
+				status = "binding-needs-review"
+			}
+			if status != "" {
+				observation.Status = status
+				if strings.HasPrefix(method, "reported-md5") {
+					result.HashReview++
+					observation.MD5Status = status
+				}
+				result.Unmatched++
+				result.Observations = append(result.Observations, observation)
+				continue
+			}
+		}
 		selectedCards[t.game] = c
 		result.Matched++
 		if strings.HasPrefix(method, "reported-md5") {
 			result.HashMatched++
 		}
 		observation.Status = "matched"
+		observation.Edition = t.edition
 		observation.Release = t.release
 		relative, _ := filepath.Rel(root, t.game)
 		observation.Game = filepath.ToSlash(relative)
 		result.Observations = append(result.Observations, observation)
 		match := mapping()
-		for key, value := range map[string]string{"release": t.release, "importer": "es-de", "collection": o.Collection, "source_file": in.origin, "source_path": ref, "match_method": method, "title": entry.Title, "developer": entry.Developer, "publisher": entry.Publisher, "players": entry.Players, "region": regions.NormalizeDisplay(entry.Region), "reported_md5": entry.MD5, "frontend_id": entry.ID, "rating": entry.Rating, "rom_languages": entry.Languages} {
+		for key, value := range map[string]string{"importer": "es-de", "collection": o.Collection, "source_file": in.origin, "source_path": ref, "match_method": method, "title": entry.Title, "developer": entry.Developer, "publisher": entry.Publisher, "players": entry.Players, "region": regions.NormalizeDisplay(entry.Region), "reported_md5": entry.MD5, "frontend_id": entry.ID, "rating": entry.Rating, "rom_languages": entry.Languages} {
 			if value != "" {
 				_ = catalogyaml.Set(match, key, scalar(value))
 			}
+		}
+		if c.native != nil {
+			_ = catalogyaml.Set(match, "targets", encode([]catalogmodel.Target{{Edition: t.edition, Release: t.release}}))
+		} else {
+			_ = catalogyaml.Set(match, "release", scalar(t.release))
 		}
 		if entry.Description != "" {
 			_ = catalogyaml.Set(match, "descriptions", encode(map[string]string{o.Language: strings.ReplaceAll(entry.Description, "\r\n", "\n")}))
@@ -369,25 +386,23 @@ func Import(o Options) (result Result, err error) {
 			if _, explicit := o.MediaRoles[r.tag]; !explicit && r.tag == "image" && (strings.Contains(lower, "/boxart/") || strings.Contains(lower, "/covers/")) {
 				kind, mediaType = "box-front", "box_front"
 			}
-			// In-memory content key only; normalizeMedia assigns readable paths before staging.
-			dest := path.Join("media", t.release, kind+".unspecified.und."+hash[:12]+"."+source+ext)
-			if !safeRelative(dest) {
-				return result, fmt.Errorf("release key cannot be used as a media folder: %q", t.release)
-			}
-			targetPath := filepath.Join(t.game, filepath.FromSlash(dest))
-			if e = checkParents(root, filepath.Dir(targetPath)); e != nil {
-				return result, e
-			}
-			oldHash, _, e := catalogDigest(targetPath)
-			if e != nil && !os.IsNotExist(e) {
-				return result, e
-			}
-			if e == nil && oldHash != hash {
-				return result, fmt.Errorf("media collision at %s", targetPath)
-			}
-			if os.IsNotExist(e) {
-				if _, ok := c.media[dest]; !ok {
-					c.media[dest] = asset{input: inputPath, digest: hash, size: size}
+			a := asset{input: inputPath, digest: hash, size: size}
+			var dest string
+			if c.native != nil {
+				dest, e = c.planNativeMedia(root, t, source, kind, ext, a)
+				if e != nil {
+					return result, e
+				}
+				if dest == "" {
+					failed.keep(r.tag, relative, mediaType)
+					result.MissingMedia++
+					result.Warnings = append(result.Warnings, ref+": no unique release media directory for "+t.edition+"/"+t.release+" ("+relative+")")
+					continue
+				}
+			} else {
+				dest, e = c.planLegacyMedia(root, t, source, kind, ext, a)
+				if e != nil {
+					return result, e
 				}
 			}
 			candidate := encode(map[string]any{"url": dest, "source_file": relative, "importer": "es-de", "source_tag": r.tag, "sha256": hash, "size": size})
@@ -417,12 +432,14 @@ func Import(o Options) (result Result, err error) {
 		}
 		found := false
 		for j, old := range matches.Content {
-			if catalogyaml.Scalar(catalogyaml.Value(old, "source_file")) == in.origin && catalogyaml.Scalar(catalogyaml.Value(old, "source_path")) == ref {
+			if catalogyaml.Scalar(catalogyaml.Value(old, "source_file")) == in.origin &&
+				catalogyaml.Scalar(catalogyaml.Value(old, "source_path")) == ref &&
+				(c.native == nil || catalogyaml.Scalar(catalogyaml.Value(old, "importer")) == "es-de") {
 				// Preserve fields and languages outside this importer's current observation.
 				for k := 0; k+1 < len(match.Content); k += 2 {
 					key, value := match.Content[k].Value, match.Content[k+1]
 					if key == "media" {
-						value, e = reconcileMedia(catalogyaml.Value(old, key), value, failed)
+						value, e = reconcileMedia(catalogyaml.Value(old, key), value, failed, c.native != nil)
 						if e != nil {
 							return result, e
 						}
@@ -448,13 +465,20 @@ func Import(o Options) (result Result, err error) {
 	// Compare syntax trees: a no-op leaves original formatting and packed bytes alone.
 	updates := map[string][]byte{}
 	for game, c := range selectedCards {
-		added, size, e := normalizeMedia(root, game, source, c)
-		if e != nil {
-			return result, e
+		if c.native != nil {
+			result.MediaAdded += len(c.media)
+			for _, a := range c.media {
+				result.MediaBytes += a.size
+			}
+		} else {
+			added, size, e := normalizeMedia(root, game, source, c)
+			if e != nil {
+				return result, e
+			}
+			result.MediaAdded += added
+			result.MediaBytes += size
+			result.MediaRenamed += len(c.renames)
 		}
-		result.MediaAdded += added
-		result.MediaBytes += size
-		result.MediaRenamed += len(c.renames)
 		previous, e := catalogyaml.Parse(c.original)
 		if e != nil {
 			return result, e
@@ -464,6 +488,11 @@ func Import(o Options) (result Result, err error) {
 			if e != nil {
 				return result, e
 			}
+			if c.native != nil {
+				if _, e = catalogmodel.Decode(filepath.Base(game), body, c.fingerprints); e != nil {
+					return result, fmt.Errorf("%s: %w", game, e)
+				}
+			}
 			updates[game] = body
 		} else if len(c.media) > 0 {
 			updates[game] = c.original
@@ -471,8 +500,9 @@ func Import(o Options) (result Result, err error) {
 	}
 	result.Updated = len(updates)
 	policyPath := filepath.Join(root, "source-policies.yaml")
-	policyOriginal, e := os.ReadFile(policyPath)
-	if os.IsNotExist(e) {
+	policyOriginal, e := readSourcePolicy(policyPath)
+	policyAbsent := os.IsNotExist(e)
+	if policyAbsent {
 		policyOriginal = []byte("sources: {}\n")
 	} else if e != nil {
 		return result, e
@@ -495,6 +525,13 @@ func Import(o Options) (result Result, err error) {
 	}
 	stage, e := publishCards(root, cards, updates, in, o.Progress, func(stage string) error {
 		if policyChanged {
+			present, e := readSourcePolicy(policyPath)
+			if e != nil && !os.IsNotExist(e) {
+				return e
+			}
+			if policyAbsent != os.IsNotExist(e) || !policyAbsent && !bytes.Equal(present, policyOriginal) {
+				return fmt.Errorf("source policy changed during import: %s", policyPath)
+			}
 			if e = os.WriteFile(filepath.Join(stage, "source-policies.yaml.before"), policyOriginal, 0600); e != nil {
 				return e
 			}
@@ -520,6 +557,16 @@ func Import(o Options) (result Result, err error) {
 		return result, e
 	}
 	return result, nil
+}
+func readSourcePolicy(name string) ([]byte, error) {
+	info, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("source policy is not a regular file: %s", name)
+	}
+	return os.ReadFile(name)
 }
 func checkParents(root, directory string) error {
 	rel, err := filepath.Rel(root, directory)

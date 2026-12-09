@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogyaml"
@@ -65,10 +66,20 @@ func renderArcadeGame(plan Plan, bundle gameBundle, options ImportOptions) strin
 		}
 		releases[g.Name] = release
 	}
+	if options.Schema == 2 {
+		return arcadeYAML(map[string]any{
+			"schema_version": 2, "title": bundle.Title, "arcade": family,
+			"editions": map[string]any{"base": map[string]any{"default_release": best, "releases": releases}},
+		})
+	}
 	return arcadeYAML(map[string]any{"title": bundle.Title, "arcade": family, "default_release": best, "releases": releases})
 }
 
 func renderArcadeFingerprints(plan Plan, bundle gameBundle) (string, error) {
+	return arcadeFingerprintDocument(plan, bundle, false)
+}
+
+func arcadeFingerprintDocument(plan Plan, bundle gameBundle, native bool) (string, error) {
 	items := []any{}
 	for _, g := range bundle.Releases {
 		roms, err := gameROMs(g)
@@ -93,6 +104,9 @@ func renderArcadeFingerprints(plan Plan, bundle gameBundle) (string, error) {
 					"snapshot": plan.ArcadeSnapshot, "entry_name": g.Name, "entry_id": g.Name,
 					"dat_file": filepath.Base(firstNonEmpty(plan.MemberPath, plan.InputPath))}
 				item := map[string]any{"id": fmt.Sprintf("mame.%s.%s.%s.%d", plan.ArcadeSnapshot, g.Name, group.kind, i+1), "release": g.Name, "source": source, "file": file}
+				if native {
+					item["edition"] = "base"
+				}
 				if p.Status != "" {
 					item["dump"] = map[string]string{"status": p.Status}
 				}
@@ -100,7 +114,11 @@ func renderArcadeFingerprints(plan Plan, bundle gameBundle) (string, error) {
 			}
 		}
 	}
-	return arcadeYAML(map[string]any{"items": items}), nil
+	doc := map[string]any{"items": items}
+	if native {
+		doc["schema_version"] = 2
+	}
+	return arcadeYAML(doc), nil
 }
 
 func sortedArcadeKeys[V any](m map[string]V) []string {
@@ -119,7 +137,7 @@ func arcadeSafeBinding(b ArcadeBinding) bool {
 		(b.Platform != "Arcade" || b.Family != "") &&
 		b.Game != "" && b.Game == safePathName(b.Game) && b.Game != "." &&
 		!strings.HasPrefix(b.Game, ".") && !strings.HasPrefix(b.Game, "_") &&
-		arcadeShortNameRE.MatchString(b.Release)
+		arcadeShortNameRE.MatchString(b.Release) && (b.Edition == "" || strings.TrimSpace(b.Edition) == b.Edition && strings.IndexFunc(b.Edition, unicode.IsControl) < 0)
 }
 
 // Import owns platform routing/provenance, while display names, provider mappings
