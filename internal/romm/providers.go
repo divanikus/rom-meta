@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"math"
 	"net/url"
 	"path/filepath"
@@ -23,8 +24,10 @@ import (
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/catalogschema"
+	"rommeta/internal/curation"
 	"rommeta/internal/exporter"
 	"rommeta/internal/providerrefs"
+	"rommeta/internal/titlematch"
 	"rommeta/internal/zipnames"
 )
 
@@ -471,6 +474,11 @@ func ProjectSnapshot(record exporter.Record, gameYAML, fingerprintYAML []byte, p
 	if derivative != nil {
 		evidence.Unsupported = append(evidence.Unsupported, "Derived languages, translation version and credits: retained in derivative provenance; no equivalent native provider fields")
 	}
+	if title := snapshotReleaseTitle(record, doc); title != "" {
+		entry.Source.Fields = make(map[string]exporter.Value, len(record.Fields)+1)
+		maps.Copy(entry.Source.Fields, record.Fields)
+		entry.Source.Fields["title"] = exporter.Value{Value: title}
+	}
 	form := providerForm(entry, evidence)
 	if derivative != nil && derivative.OriginalTitle != "" {
 		name := rawString(before, "name")
@@ -482,6 +490,44 @@ func ProjectSnapshot(record exporter.Record, gameYAML, fingerprintYAML []byte, p
 		}
 	}
 	return evidence, form, nil
+}
+
+// Use the declared title of the bound regional release. A default release
+// borrowed for game-level metadata does not identify the input's region.
+func snapshotReleaseTitle(r exporter.Record, doc providerDocument) string {
+	selected := r.Fields["title"]
+	if r.Variant != "" || r.ArcadeSnapshot != "" || selected.Source == "local" || curation.IsManual(selected.Source) {
+		return ""
+	}
+	key := r.Release
+	if r.MatchedBy == "game-name" {
+		if r.Disc == nil || r.Edition == "" {
+			return ""
+		}
+		// projectOwner already verified this optical binding against the v2 card.
+		key = r.MetadataRelease
+	}
+	release, _ := doc.Releases[key].(map[string]any)
+	if release["disc_set"] != nil || release["mame"] != nil || len(stringValues(release["regions"])) == 0 {
+		return ""
+	}
+	title, _ := release["title"].(string)
+	title = strings.TrimSpace(title)
+	main, subtitle, hasSubtitle := strings.Cut(title, " - ")
+	for _, article := range []string{"The", "An", "A"} {
+		if base, ok := strings.CutSuffix(main, ", "+article); ok {
+			main = article + " " + base
+			break
+		}
+	}
+	title = main
+	if hasSubtitle {
+		title += ": " + subtitle
+	}
+	if title == "" || titlematch.Key(title) == titlematch.Key(selected.Value) {
+		return "" // Keep equivalent provider typography.
+	}
+	return title
 }
 
 func assembleProviderEvidence(entry Entry, doc providerDocument, fps fingerprintDocument, proof VerificationProof, files []FileState) (*ProviderEvidence, error) {

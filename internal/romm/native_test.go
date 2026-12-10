@@ -53,6 +53,69 @@ sources:
 	}
 }
 
+func TestNativeRegionalReleaseName(t *testing.T) {
+	game := []byte(`schema_version: 2
+title: Shared
+editions:
+  retail:
+    releases:
+      Contra III - The Alien Wars (USA): {title: Contra III - The Alien Wars, regions: [USA]}
+      Example, The - Story (USA): {title: "Example, The - Story", regions: [USA]}
+      Contra Spirits (Japan): {title: Contra Spirits, regions: [Japan]}
+      Super Probotector - Alien Rebels (Europe): {title: Super Probotector - Alien Rebels, regions: [Europe]}
+  rangers:
+    releases:
+      Mighty Morphin Power Rangers (USA): {title: Mighty Morphin Power Rangers, regions: [USA]}
+      Power Rangers (Europe): {title: Power Rangers, regions: [Europe]}
+`)
+	for _, tc := range []struct{ edition, key, selected, want string }{
+		{"retail", "Contra III - The Alien Wars (USA)", "Super Probotector", "Contra III: The Alien Wars"},
+		{"retail", "Example, The - Story (USA)", "Other", "The Example: Story"},
+		{"retail", "Contra Spirits (Japan)", "Contra III", "Contra Spirits"},
+		{"retail", "Super Probotector - Alien Rebels (Europe)", "Super Probotector: Alien Rebels", "Super Probotector: Alien Rebels"},
+		{"rangers", "Mighty Morphin Power Rangers (USA)", "Power Rangers", "Mighty Morphin Power Rangers"},
+		{"rangers", "Power Rangers (Europe)", "Mighty Morphin Power Rangers", "Power Rangers"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			name := tc.key + ".zip"
+			r := exporter.Record{ROM: name, Game: "platforms/SNES/Example", Edition: tc.edition, Release: tc.key, MetadataRelease: tc.key, Status: "matched", MatchedBy: "catalog-name", Size: 1,
+				Fields:  map[string]exporter.Value{"title": {Value: tc.selected, Source: "igdb"}},
+				Catalog: &exporter.CatalogObservation{Kind: "name-stat-v1", Files: []exporter.CatalogFile{{Name: name, Size: 1, MtimeNS: 1}}}}
+			raw := func(s string) json.RawMessage { b, _ := json.Marshal(s); return b }
+			for _, initial := range []string{"", name, tc.want} {
+				before := map[string]json.RawMessage{"name": raw(initial), "fs_name": raw(name), "fs_name_no_tags": raw(tc.want)}
+				for pass := 0; pass < 2; pass++ {
+					_, form, err := ProjectSnapshot(r, game, nil, VerificationProof{}, before)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if next, changed := form["name"]; changed {
+						if pass == 1 || initial == tc.want {
+							t.Fatalf("unnecessary name change: %q", next)
+						}
+						before["name"] = raw(next)
+					}
+					if got := rawString(before, "name"); got != tc.want {
+						t.Fatalf("pass %d: got %q, want %q", pass+1, got, tc.want)
+					}
+				}
+			}
+			for _, before := range []map[string]json.RawMessage{
+				{"name": raw("My title")},
+				{"name": raw(name), "fs_name": raw(name), "locked_fields": json.RawMessage(`["name"]`)},
+			} {
+				_, form, err := ProjectSnapshot(r, game, nil, VerificationProof{}, before)
+				if err != nil || form["name"] != "" {
+					t.Fatalf("protected name: %v, %v", form, err)
+				}
+			}
+			if got := r.Fields["title"].Value; got != tc.selected {
+				t.Fatalf("source title mutated: %s", got)
+			}
+		})
+	}
+}
+
 func TestNativeEditionAPISnapshot(t *testing.T) {
 	for _, variant := range []bool{false, true} {
 		root, roms := derivativeFixture(t)

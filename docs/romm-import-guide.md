@@ -63,6 +63,12 @@ keep parent, parts and receipts together. There is no collection ceiling;
 `--limit 20` deliberately samples each supported platform. Review changes,
 gaps/ambiguities and media space; hashing/selected media can take time.
 
+For a matched regional release with a declared title, the importer uses that
+title for an empty or scanner-generated RomM name. Equivalent provider
+spelling and punctuation are retained. For example, the US, Japanese and
+European versions of Contra III can each display their own title. Custom names
+and name locks are respected on subsequent imports.
+
 Provider IDs respect release scope. Ambiguous providers are omitted while other
 metadata remains. Fingerprint sizes accept YAML integers or decimal strings;
 invalid byte counts and transport/document/proof errors stop planning. Renamed
