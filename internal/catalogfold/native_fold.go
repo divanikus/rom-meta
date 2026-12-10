@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"rommeta/internal/catalogedit"
@@ -452,12 +453,29 @@ func mergeNativeExtras(dst *cm.Extras, src cm.Extras, path string, conflicts *[]
 		*conflicts = append(*conflicts, name)
 	}
 }
+func sourceCheckTime(n yaml.Node) (time.Time, bool) {
+	if n.Kind != yaml.ScalarNode || (n.ShortTag() != "!!str" && n.ShortTag() != "!!timestamp") {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, n.Value)
+	return t, err == nil
+}
+
 func mergeNativeSources(dst *map[string]cm.Source, src map[string]cm.Source, path string, conflicts *[]string) {
 	if *dst == nil {
 		*dst = map[string]cm.Source{}
 	}
 	for k, s := range src {
 		existing := (*dst)[k]
+		previous, previousOK := sourceCheckTime(existing.Extra["checked_at"])
+		incoming, incomingOK := sourceCheckTime(s.Extra["checked_at"])
+		if previousOK && incomingOK {
+			if incoming.After(previous) {
+				existing.Extra["checked_at"] = s.Extra["checked_at"]
+			}
+			s.Extra = maps.Clone(s.Extra)
+			delete(s.Extra, "checked_at")
+		}
 		mergeNativeExtras(&existing.Extra, s.Extra, path+"."+k, conflicts)
 		existing.Matches = append(existing.Matches, s.Matches...)
 		(*dst)[k] = existing

@@ -9,6 +9,10 @@ exception table. MAME's versioned set grouping remains a separate adapter.
 A merge needs both compatible release content and confirmed identity on the
 same platform. Discovery links alone do not satisfy either requirement.
 
+When folding schema 2 cards, the merged provider record keeps the latest valid
+RFC 3339 `checked_at` timestamp. Conflicting provider status or diagnostic
+details still hold the merge for review.
+
 Content classification removes recognized region, language, retail revision,
 numbered disc/side, technical serial and verified-dump qualifiers. Exact trailing
 `RE` / `RE-1` / `RE2`, `Alt` / `Alt 2`, `Rerelease`, `Reprint` and numeric

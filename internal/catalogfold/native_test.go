@@ -94,6 +94,72 @@ func reverseNative(t *testing.T, root, id string) string {
 	return r.ID
 }
 
+func TestNativeFoldProviderCheckTime(t *testing.T) {
+	const early = "2026-01-03T11:00:00+02:00"
+	const late = "2026-01-03T09:00:00.5Z"
+	for _, tc := range []struct{ name, provider, left, right, reason, conflict string }{
+		{"newer incoming", "igdb", early, late, "same", ""},
+		{"newer survivor", "openvgdb", late, early, "same", ""},
+		{"invalid timestamp", "igdb", "unknown", late, "same", "checked_at"},
+		{"different provider reason", "igdb", early, late, "different", "reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "platforms", "Console")
+			for i, row := range []struct{ folder, checked, reason string }{
+				{"One", tc.left, "same"}, {"Two", tc.right, tc.reason},
+			} {
+				game := fmt.Sprintf(`schema_version: 2
+title: Orbit
+editions:
+  base:
+    releases:
+      release%d:
+        title: Orbit
+    sources:
+      %s: {status: not_found, checked_at: %q, reason: %q}
+sources:
+  launchbox:
+    matches:
+      - database_id: "10"
+        title: Orbit
+`, i, tc.provider, row.checked, row.reason)
+				writeFoldFile(t, filepath.Join(dir, row.folder, "game.yaml"), game)
+			}
+			opts := Options{DataRoot: root, Platform: "Console"}
+			plan, err := Fold(opts)
+			if err != nil || len(plan.Groups) != 1 {
+				t.Fatal(plan, err)
+			}
+			hold := plan.Groups[0].HoldReason
+			if tc.conflict != "" {
+				want := "editions.base.sources." + tc.provider + "." + tc.conflict
+				if !strings.HasSuffix(hold, want) || strings.Contains(hold, ",") {
+					t.Fatalf("hold = %q, want only %s", hold, want)
+				}
+				return
+			}
+			if hold != "" {
+				t.Fatal(hold)
+			}
+			opts.Apply = true
+			result, err := Fold(opts)
+			if err != nil || result.AppliedGroupCount != 1 {
+				t.Fatal(result, err)
+			}
+			cards, err := cm.ReadNativePlatform(dir)
+			if err != nil || len(cards) != 1 {
+				t.Fatal(cards, err)
+			}
+			edition := cards[0].Game.Editions["base"]
+			fields := edition.Sources[tc.provider].Extra
+			if fields["checked_at"].Value != late || fields["status"].Value != "not_found" || fields["reason"].Value != "same" || len(edition.Releases) != 2 {
+				t.Fatalf("merged provider fields = %v, releases = %v", fields, edition.Releases)
+			}
+		})
+	}
+}
+
 func TestNativeFoldAndSeparate(t *testing.T) {
 	for _, packed := range []bool{false, true} {
 		t.Run(fmt.Sprint(packed), func(t *testing.T) {
