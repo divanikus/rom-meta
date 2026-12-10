@@ -25,6 +25,10 @@ func gaSource(t *testing.T, o options, m manifest, parent string) {
 }
 func TestCollectGASurvivesRenamedArchiveAndStagesOrdinaryYAML(t *testing.T) {
 	o, c, original := collectFixture(t)
+	platform := filepath.Join(o.Catalog, "platforms", oPlatform())
+	if err := os.Rename(filepath.Join(platform, "Original"), filepath.Join(platform, "_Original")); err != nil {
+		t.Fatal(err)
+	}
 	gaSource(t, o, original, "Original (Japan)")
 	before := tree(t, o.Catalog)
 	roms := tree(t, o.ROMRoot)

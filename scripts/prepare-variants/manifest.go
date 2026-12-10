@@ -193,9 +193,6 @@ func validateEntry(e entry) error {
 	if e.Variant.BasedOn == "" && e.Evidence.Relationship != "reviewed" {
 		return fmt.Errorf("game-only association requires reviewed game evidence")
 	}
-	if strings.HasPrefix(e.Game, "_") {
-		return fmt.Errorf("leading-underscore game is skipped by core catalog validation")
-	}
 	if e.Variant.Kind == "" {
 		return fmt.Errorf("variant kind required")
 	}

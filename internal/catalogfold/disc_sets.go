@@ -2,7 +2,6 @@ package catalogfold
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,14 +42,11 @@ func (refs *discReferences) scan() error {
 	}
 	for _, entry := range entries {
 		owner := entry.Name()
-		if !entry.IsDir() || strings.HasPrefix(owner, ".") || catalogrules.IsIgnoredGameFolder(owner) {
+		if !catalogfs.IsCardDir(refs.path, entry) || catalogrules.IsIgnoredGameFolder(owner) {
 			continue
 		}
 		path := filepath.Join(refs.path, owner, "game.yaml")
 		data, err := catalogfs.ReadFile(path)
-		if os.IsNotExist(err) && strings.HasPrefix(owner, "_") {
-			continue
-		}
 		if err != nil {
 			return err
 		}

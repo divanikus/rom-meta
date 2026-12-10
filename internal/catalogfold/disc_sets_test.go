@@ -11,6 +11,21 @@ import (
 	"rommeta/internal/catalogyaml"
 )
 
+func TestDiscReferenceScanUnderscoreCard(t *testing.T) {
+	dir := t.TempDir()
+	writeFoldFile(t, filepath.Join(dir, "_service", "notes.txt"), "service")
+	writeFoldFile(t, filepath.Join(dir, "_Companion", "game.yaml"), "title: Companion\n")
+	refs := discReferences{path: dir}
+	if err := refs.load(); err != nil || len(refs.folders) != 1 || !refs.folders["_Companion"] {
+		t.Fatalf("folders=%v err=%v", refs.folders, err)
+	}
+	writeFoldFile(t, filepath.Join(dir, "_Incomplete", "fingerprints.yaml"), "items: []\n")
+	refs = discReferences{path: dir}
+	if err := refs.load(); !os.IsNotExist(err) {
+		t.Fatalf("expected missing card document, got %v", err)
+	}
+}
+
 func TestFoldPreservesExternalCompanionAndHoldsConflicts(t *testing.T) {
 	const platform = "Sega - Saturn"
 	const usa, europe, companion = "Signal (USA)", "Signal (Europe)", "Signal Supplement"

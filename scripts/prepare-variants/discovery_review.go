@@ -91,7 +91,7 @@ func reviewRows(root string, o options, r *discoveryReport, c *discoveryCatalog,
 						fmt.Fprintln(out, err)
 						continue
 					}
-					if !safeName(key) || strings.HasPrefix(key, ".") || strings.HasPrefix(key, "_") {
+					if !safeName(key) || strings.HasPrefix(key, ".") {
 						fmt.Fprintln(out, "Choose a nonempty, safe original title")
 						continue
 					}

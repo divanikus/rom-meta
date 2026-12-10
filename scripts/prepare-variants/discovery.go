@@ -310,7 +310,7 @@ func discover(o options, d discoveryOptions, decisions map[string]reviewDecision
 				target := c.games[gameID(p, dec.Game)]
 				if dec.NewGame != nil {
 					e := entry{Platform: p, Game: dec.Game, NewGame: dec.NewGame}
-					if safeName(dec.Game) && !strings.HasPrefix(dec.Game, "_") && !strings.HasPrefix(dec.Game, ".") && strings.TrimSpace(dec.NewGame.Title) != "" && checkNewGame(o, e) == nil {
+					if safeName(dec.Game) && !strings.HasPrefix(dec.Game, ".") && strings.TrimSpace(dec.NewGame.Title) != "" && checkNewGame(o, e) == nil {
 						target = &gameChoice{Platform: p, Game: dec.Game, Title: dec.NewGame.Title, NewGame: dec.NewGame, expected: map[string]string{"game.yaml": "", "fingerprints.yaml": ""}}
 					}
 				}

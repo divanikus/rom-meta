@@ -22,7 +22,8 @@ The separate variant preparation helper is covered by `go test ./scripts/prepare
 Its export regressions use only synthetic catalog/payload/media fixtures.
 
 The RomM tests use synthetic/fake runtime objects; a live database is not needed.
-Image normalization tests need Pillow; the importer runtime supplies it. Python
+Image normalization tests use Pillow. The file-based ownership test uses
+PyYAML with LibYAML, as supplied by the importer runtime. Python
 helpers use Python 3.10 or newer. Catalogs, ROMs/BIOS, downloaded media, credentials,
 private paths and generated plans/receipts belong outside Git. Fixtures must be
 synthetic or clearly redistributable. Never include a populated environment file.

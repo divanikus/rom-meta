@@ -136,7 +136,8 @@ func (c *discoveryCatalog) load(p string) error {
 	if !safeName(p) {
 		return fmt.Errorf("unsafe platform")
 	}
-	xs, err := catalogfs.ReadDir(filepath.Join(c.options.Catalog, "platforms", p))
+	dir := filepath.Join(c.options.Catalog, "platforms", p)
+	xs, err := catalogfs.ReadDir(dir)
 	if err != nil {
 		return err
 	}
@@ -147,7 +148,7 @@ func (c *discoveryCatalog) load(p string) error {
 		}
 	}
 	for _, x := range xs {
-		if !x.IsDir() || !safeName(x.Name()) || strings.HasPrefix(x.Name(), "_") || strings.HasPrefix(x.Name(), ".") {
+		if !safeName(x.Name()) || !catalogfs.IsCardDir(dir, x) {
 			continue
 		}
 		key := filepath.Join("platforms", p, x.Name())

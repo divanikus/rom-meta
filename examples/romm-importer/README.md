@@ -310,7 +310,7 @@ to library preparation, outside this command. It never hides or deletes games.
 
 ## Tests
 
-From the source repository, with Python 3.10+ and Pillow:
+From the source repository, with Python 3.10+, Pillow and PyYAML with LibYAML:
 
 ```shell
 python -m unittest discover -s examples/romm-importer -p 'test_*.py'

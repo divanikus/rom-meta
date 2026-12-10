@@ -45,10 +45,14 @@ def scan(base):
         refs=collections.defaultdict(lambda:[set(),set()])
         cards=0
         for folder, dirs, files in os.walk(platform,followlinks=False):
-            dirs[:]=[d for d in dirs if not d.startswith(('.','_'))]
-            if 'game.yaml' not in files and 'metadata.zip' not in files: continue
-            dirs[:]=[]
-            path=Path(folder)
+            path = Path(folder)
+            dirs[:] = [d for d in dirs if not d.startswith('.') and
+                       (path == platform or not d.startswith('_'))]
+            if 'game.yaml' not in files and 'metadata.zip' not in files:
+                if path.name.startswith('_'):
+                    dirs.clear()
+                continue
+            dirs.clear()
             try:
                 d=read_card(path)
                 if not d.get('title'): raise ValueError('no game title')

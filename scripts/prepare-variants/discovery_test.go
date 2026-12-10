@@ -44,6 +44,11 @@ func TestDiscoverySourceFirstGameOnlyAndExport(t *testing.T) {
 	for _, packed := range []bool{false, true} {
 		t.Run(fmt.Sprint(packed), func(t *testing.T) {
 			o, orig, g := testFixture(t)
+			parent := filepath.Dir(g)
+			if err := os.Rename(g, filepath.Join(parent, "_Original")); err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(parent, "_service", "notes.txt"), []byte("service"))
 			roms := o.ROMRoot
 			o.ROMRoot = ""
 			o.Links = ""
@@ -56,7 +61,7 @@ func TestDiscoverySourceFirstGameOnlyAndExport(t *testing.T) {
 			before := tree(t, o.Catalog)
 			src := tree(t, o.Sources)
 			m, r := discoverTest(t, o, discoveryOptions{TEN: []string{"ten.xml"}}, nil)
-			if len(m.Entries) != 1 || r.Counts["review"] != 1 || m.Entries[0].Game != "Original" || m.Entries[0].Variant.BasedOn != "" || len(m.Entries[0].Inputs) != 0 {
+			if len(m.Entries) != 1 || r.Counts["review"] != 1 || m.Entries[0].Game != "_Original" || m.Entries[0].Variant.BasedOn != "" || len(m.Entries[0].Inputs) != 0 {
 				t.Fatalf("%+v %+v", m, r)
 			}
 			stage := o
@@ -206,7 +211,7 @@ func TestDiscoveryNewOriginalIsAnUnspecifiedMetadataAnchor(t *testing.T) {
 	o, d, _ := discoveryFixture(t, outputMachine("Renamed [T-En by Team]", strings.Repeat("b", 40)))
 	work := filepath.Join(filepath.Dir(o.Catalog), "work")
 	var out bytes.Buffer
-	if err := discoveryCLI(work, o, d, true, strings.NewReader("n Missing Original\n"), &out); err != nil {
+	if err := discoveryCLI(work, o, d, true, strings.NewReader("n _Missing Original\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	stage, err := workspaceOptions(work, options{Out: filepath.Join(filepath.Dir(o.Catalog), "stage"), Media: "none", Apply: true})
@@ -217,7 +222,7 @@ func TestDiscoveryNewOriginalIsAnUnspecifiedMetadataAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, r)
 	}
-	path := filepath.Join(stage.Out, "platforms", oPlatform(), "Missing Original")
+	path := filepath.Join(stage.Out, "platforms", oPlatform(), "_Missing Original")
 	g, _ := os.ReadFile(filepath.Join(path, "game.yaml"))
 	fp, _ := os.ReadFile(filepath.Join(path, "fingerprints.yaml"))
 	doc, err := catalogyaml.Parse(g)
@@ -230,7 +235,7 @@ func TestDiscoveryNewOriginalIsAnUnspecifiedMetadataAnchor(t *testing.T) {
 	if _, err = run(stage); err != nil {
 		t.Fatal("new-original repeat:", err)
 	}
-	put(t, filepath.Join(o.Catalog, "platforms", oPlatform(), "missing original", "game.yaml"), []byte("title: Existing\n"))
+	put(t, filepath.Join(o.Catalog, "platforms", oPlatform(), "_missing original", "game.yaml"), []byte("title: Existing\n"))
 	if _, err = run(stage); err == nil {
 		t.Fatal("case-only new-game collision accepted")
 	}

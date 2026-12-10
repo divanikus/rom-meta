@@ -102,7 +102,7 @@ func catalogParents(o options, platforms []string) (*parentIndex, error) {
 			return nil, err
 		}
 		for _, game := range entries {
-			if !game.IsDir() || strings.HasPrefix(game.Name(), ".") || strings.HasPrefix(game.Name(), "_") {
+			if !catalogfs.IsCardDir(folder, game) {
 				continue
 			}
 			b := &parentBundle{Platform: p, Game: game.Name()}

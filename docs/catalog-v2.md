@@ -76,7 +76,8 @@ status and hold before using the report.
   Use an explicit `edition` for official v2 release overrides at export.
 - A leading underscore is valid in a game folder containing card documents.
   Hidden dot folders and underscore service directories without documents
-  are excluded.
+  are excluded. The same folder rule applies to fold previews, variant
+  preparation and the RomM provider ownership index.
 
 A legacy source match can have shared fields and nested observations for
 individual releases. Simple lists become unique `targets`. When individual
