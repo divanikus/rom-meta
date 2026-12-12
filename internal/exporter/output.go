@@ -279,9 +279,6 @@ func writePlan(plan *Plan, staging, sidecarDir string, progress func(string, str
 	return nil
 }
 
-func copyAsset(source, destination string, expected int64) (string, error) {
-	return copyAssetContext(context.Background(), source, destination, expected)
-}
 func copyAssetContext(ctx context.Context, source, destination string, expected int64) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()

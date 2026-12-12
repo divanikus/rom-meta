@@ -176,4 +176,7 @@ stays the same. Variants and name-only matches do not qualify.
 `--reuse-plan previous-update.json` (also prior generated import/check/baseline)
 reuses unchanged ID/name/size observations for a draft; new games are read normally.
 Changed targets are always reread before writing, so reuse cannot create proof.
+For CHD sets, refresh checks the file names and sizes recorded by RomM against
+the observed files during planning and again before applying a saved plan.
+A matching total size alone is insufficient.
 Keep the previous parent/parts together.

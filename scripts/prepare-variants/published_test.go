@@ -244,13 +244,12 @@ func TestPublishedSourcesCannotCreateASecondFingerprintOwner(t *testing.T) {
 }
 func TestConflictingPublishedParentsStayForReview(t *testing.T) {
 	o, g, _, _ := structuredFixture(t, "rha", false)
-	hash := strings.Repeat("b", 40)
 	// Reuse the RHA output fingerprint in another provider, claiming another game.
 	rhaPath := filepath.Join(o.Sources, "rha", "database", oPlatform(), "Original (Japan).nes", "Published Hack.nes", "romhack.json")
 	raw, _ := os.ReadFile(rhaPath)
 	var rha map[string]any
 	_ = json.Unmarshal(raw, &rha)
-	hash = rha["rom"].(map[string]any)["sha1"].(string)
+	hash := rha["rom"].(map[string]any)["sha1"].(string)
 	other := filepath.Join(filepath.Dir(g), "Other")
 	put(t, filepath.Join(other, "game.yaml"), []byte("title: Other\nreleases: {Other: {title: Other}}\n"))
 	put(t, filepath.Join(other, "fingerprints.yaml"), []byte("items: []\n"))

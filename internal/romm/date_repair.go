@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"reflect"
 	"time"
-
-	"rommeta/internal/catalogfs"
 )
 
 const repairDateUnits = "repair-date-units"
@@ -73,27 +70,6 @@ func expectedForm(p *Plan, entry Entry) (map[string]string, error) {
 	default:
 		return nil, fmt.Errorf("unsupported RomM plan operation")
 	}
-}
-func ReadReceipt(name string) (*Receipt, error) {
-	f, e := catalogfs.Open(name)
-	if e != nil {
-		return nil, e
-	}
-	defer f.Close()
-	decoder := json.NewDecoder(io.LimitReader(f, 64<<20))
-	decoder.DisallowUnknownFields()
-	var receipt Receipt
-	if e = decoder.Decode(&receipt); e != nil {
-		return nil, e
-	}
-	var extra any
-	if decoder.Decode(&extra) != io.EOF {
-		return nil, fmt.Errorf("receipt must contain one JSON document")
-	}
-	if receipt.SchemaVersion != 1 || receipt.Target != "romm" {
-		return nil, fmt.Errorf("unsupported receipt")
-	}
-	return &receipt, nil
 }
 
 // BuildDateRepair requires the original import's plan/confirmed responses and

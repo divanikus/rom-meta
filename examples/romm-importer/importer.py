@@ -1172,6 +1172,8 @@ def build_plan(runtime, api, platform_id=None, prefix=None, expected_ids=None, p
         # in apply's final preflight rather than hashing the collection again here.
         if not update_mode:
             runtime.verify_input(snapshot, input_identity(item, selection.get("system", "")))
+        elif item.get("disc"):
+            native_disc_files(snapshot, str(full), item["disc"])
         rows.append((item, snapshot))
     ids = [row["columns"]["id"] for _, row in rows]
     if not set(reviews).issubset(ids):
@@ -1251,6 +1253,10 @@ def preflight(runtime, api, plan):
             raise ValueError("native selection changed; prepare a fresh plan")
         if plan.get("update_mode") != "metadata-covers" or "lookup" not in plan:
             runtime.verify_input(current, entry["input"])
+        else:
+            disc = source_inputs[entry["record"]["rom"]].get("disc")
+            if disc:
+                native_disc_files(current, str(wanted), disc)
         for file in entry["files"]:
             runtime.check_destination(file)
         rows.append((source_inputs[entry["record"]["rom"]], current))

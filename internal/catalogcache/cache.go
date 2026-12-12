@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -16,7 +15,6 @@ import (
 	"rommeta/internal/catalogfs"
 	"rommeta/internal/catalogrules"
 	"rommeta/internal/catalogyaml"
-	"rommeta/internal/regions"
 	"rommeta/internal/taskprogress"
 
 	_ "modernc.org/sqlite"
@@ -856,146 +854,6 @@ func parseFingerprintsYAML(contents []byte) ([]Fingerprint, error) {
 		return nil, err
 	}
 	return fingerprints, nil
-}
-
-func appendInlineAliases(aliases []string, rawList string) []string {
-	for _, alias := range parseInlineList(rawList) {
-		aliases = appendUnique(aliases, alias)
-	}
-	return aliases
-}
-
-func setMediaURLField(media *MediaURL, key, value string) {
-	switch strings.TrimSpace(key) {
-	case "region":
-		media.Region = regions.NormalizeDisplay(value)
-	case "language":
-		media.Language = value
-	case "quality":
-		media.Quality = value
-	case "format":
-		media.Format = value
-	case "source_id":
-		media.SourceID = value
-	case "source_file":
-		media.SourceFile = value
-	case "source_type":
-		media.SourceType = value
-	case "crc32":
-		media.CRC32 = value
-	case "md5":
-		media.MD5 = value
-	case "sha1":
-		media.SHA1 = value
-	case "size":
-		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil && parsed > 0 {
-			media.Size = parsed
-		}
-	}
-}
-
-func splitKeyValue(value string) (string, string, bool) {
-	key, raw, ok := strings.Cut(value, ":")
-	if !ok {
-		return "", "", false
-	}
-	return strings.TrimSpace(key), strings.TrimSpace(raw), true
-}
-
-func trimComment(line string) string {
-	inSingle := false
-	inDouble := false
-	for i, r := range line {
-		switch r {
-		case '\'':
-			if !inDouble {
-				inSingle = !inSingle
-			}
-		case '"':
-			if !inSingle {
-				inDouble = !inDouble
-			}
-		case '#':
-			if !inSingle && !inDouble {
-				return line[:i]
-			}
-		}
-	}
-	return line
-}
-
-func countIndent(line string) int {
-	count := 0
-	for _, r := range line {
-		if r != ' ' {
-			return count
-		}
-		count++
-	}
-	return count
-}
-
-func parseScalar(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) >= 2 {
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-		if value[0] == '"' && value[len(value)-1] == '"' {
-			return value[1 : len(value)-1]
-		}
-	}
-	return value
-}
-
-func parseInlineList(value string) []string {
-	value = strings.TrimSpace(value)
-	if !strings.HasPrefix(value, "[") || !strings.HasSuffix(value, "]") {
-		return nil
-	}
-	value = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(value, "["), "]"))
-	if value == "" {
-		return nil
-	}
-	var result []string
-	for _, part := range splitInlineList(value) {
-		parsed := parseScalar(part)
-		if parsed != "" {
-			result = appendUnique(result, parsed)
-		}
-	}
-	return result
-}
-
-func splitInlineList(value string) []string {
-	var result []string
-	var b strings.Builder
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for _, r := range value {
-		switch {
-		case escaped:
-			b.WriteRune(r)
-			escaped = false
-		case r == '\\' && inDouble:
-			b.WriteRune(r)
-			escaped = true
-		case r == '\'' && !inDouble:
-			inSingle = !inSingle
-			b.WriteRune(r)
-		case r == '"' && !inSingle:
-			inDouble = !inDouble
-			b.WriteRune(r)
-		case r == ',' && !inSingle && !inDouble:
-			result = append(result, strings.TrimSpace(b.String()))
-			b.Reset()
-		default:
-			b.WriteRune(r)
-		}
-	}
-	result = append(result, strings.TrimSpace(b.String()))
-	return result
 }
 
 func appendUnique(values []string, value string) []string {

@@ -58,16 +58,16 @@ func v2Assets(cards []*cm.Card) (*v2Index, error) {
 				unattributed[t] = append(unattributed[t], i)
 			}
 		}
-		add := func(t cm.Target, auth cm.Extras) {
+		add := func(t, owner cm.Target, auth cm.Extras) {
 			source := auth["source"].Value
 			if source == "" {
 				return
 			}
-			a := &v2Asset{card: c, target: t, source: source, id: auth["entry_id"].Value, name: auth["entry_name"].Value, rows: files[t]}
+			a := &v2Asset{card: c, target: t, source: source, id: auth["entry_id"].Value, name: auth["entry_name"].Value, rows: files[owner]}
 			// An owner's extra filename hints are not DAT components.
 			// Older cards may have no per-file provenance at all.
 			if len(a.rows) == 0 {
-				a.rows = unattributed[t]
+				a.rows = unattributed[owner]
 			}
 			a.followsAuthority = a.name != "" && (a.key() == a.name || a.key() == safePathName(a.name))
 			if a.name == "" {
@@ -82,13 +82,27 @@ func v2Assets(cards []*cm.Card) (*v2Index, error) {
 		for _, ed := range slices.Sorted(maps.Keys(c.Game.Editions)) {
 			e := c.Game.Editions[ed]
 			for _, key := range slices.Sorted(maps.Keys(e.Releases)) {
-				if r := e.Releases[key]; r.DiscSet == nil {
-					add(cm.Target{Edition: ed, Release: key}, r.Authority)
+				r := e.Releases[key]
+				t := cm.Target{Edition: ed, Release: key}
+				if r.DiscSet == nil {
+					add(t, t, r.Authority)
+					continue
+				}
+				// Fold can leave authority on the standalone release while
+				// its fingerprints live on a disc shared with another set.
+				disc := c.Game.Discs[key]
+				if !r.WrapsDisc(key) || disc == nil || disc.Hold != "" || disc.Authority["source"].Value != "" {
+					continue
+				}
+				owner := cm.Target{Disc: key}
+				if len(files[owner]) > 0 || len(unattributed[owner]) > 0 {
+					add(t, owner, r.Authority)
 				}
 			}
 		}
 		for _, d := range slices.Sorted(maps.Keys(c.Game.Discs)) {
-			add(cm.Target{Disc: d}, c.Game.Discs[d].Authority)
+			t := cm.Target{Disc: d}
+			add(t, t, c.Game.Discs[d].Authority)
 		}
 	}
 	return idx, nil

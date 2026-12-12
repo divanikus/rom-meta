@@ -136,7 +136,7 @@ func (g *Game) resolveTarget(key string, media bool) (Target, bool) {
 	}
 	for name, d := range g.Discs {
 		if media && name == key && count == 1 && found.Release == key && d.Hold == "" &&
-			g.Editions[key] == nil && g.Editions[found.Edition].Releases[key].wrapsDisc(key) {
+			g.Editions[key] == nil && g.Editions[found.Edition].Releases[key].WrapsDisc(key) {
 			continue
 		}
 		match(Target{Disc: name}, name, d.LegacyKeys)
@@ -150,7 +150,8 @@ func (g *Game) resolveTarget(key string, media bool) (Target, bool) {
 	return found, true
 }
 
-func (r *Release) wrapsDisc(key string) bool {
+// WrapsDisc reports whether the release consists only of the named local disc.
+func (r *Release) WrapsDisc(key string) bool {
 	if r.DiscSet == nil || len(r.DiscSet.Discs) != 1 {
 		return false
 	}

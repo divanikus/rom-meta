@@ -119,6 +119,7 @@ func mergeNative(games []catalogGame, group Group) ([]byte, []byte, error) {
 		}
 	}
 	var out *cm.Card
+	implicitDefaults := map[*cm.Edition]string{}
 	var aliases, alternate, ignored []string
 	var key string
 	var conflicts []string
@@ -262,7 +263,7 @@ func mergeNative(games []catalogGame, group Group) ([]byte, []byte, error) {
 			}
 			if prior.DefaultRelease == "" && len(prior.Releases) == 1 {
 				for n := range prior.Releases {
-					prior.DefaultRelease = n
+					implicitDefaults[prior] = n
 				}
 			}
 			mergeNativeExtras(&prior.Extra, ed.Extra, "editions."+k, &conflicts)
@@ -283,6 +284,12 @@ func mergeNative(games []catalogGame, group Group) ([]byte, []byte, error) {
 	if len(conflicts) > 0 {
 		slices.Sort(conflicts)
 		return nil, nil, &fieldConflicts{Fields: conflicts}
+	}
+	// A deferred physical default from any member suppresses implicit selection.
+	if !out.HasDeferredDefault() {
+		for edition, release := range implicitDefaults {
+			edition.DefaultRelease = release
+		}
 	}
 	if len(aliases) > 0 {
 		out.Game.Extra["aliases"] = *catalogyaml.StringSequence(aliases)

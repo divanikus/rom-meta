@@ -284,6 +284,7 @@ test('release inspection says what changed and explains equal shared output', as
   let name='Europe';
   const b=browser(async(path,options)=>{
     const input=JSON.parse(options.body).games[0];assert.equal(input.release,name);
+    assert.equal(input.edition,undefined);
     return json({games:[{preview:{release:name,fields:{title:{value:'European title',source:'release'},description:{value:'Shared prose',source:'launchbox'}},media:{cover:{source_path:'cover.png'}}}}]});
   });
   b.run(`state.exportMode=true; state.selectedFolder="Card"; state.game={game:{folder:"Card",releases:[{name:"USA"},{name:"Europe"}]}}; state.detailPreview={release:"USA",fields:{title:{value:"American title",source:"release"},description:{value:"Shared prose",source:"launchbox"}},media:{cover:{source_path:"cover.png"}}}`);
@@ -294,6 +295,35 @@ test('release inspection says what changed and explains equal shared output', as
   assert.match(b.element('detail-body').innerHTML,/unchanged under this profile/);
   assert.equal(b.element('export-edition').value,'release:USA');
   assert.match(b.element('detail-body').innerHTML,/Shared game data can be reused/);
+});
+
+test('release inspection keeps equal release keys in different editions independently selectable', async () => {
+  const requests = [];
+  const titles = {standard:'Standard release', deluxe:'Deluxe release'};
+  const b = browser(async (path, options) => {
+    assert.equal(path, '/api/export-preview');
+    const input = JSON.parse(options.body).games[0];
+    requests.push(input);
+    return json({games:[{preview:{edition:input.edition,release:input.release,fields:{title:{value:titles[input.edition]}},media:{}}}]});
+  });
+  b.run(`state.exportMode=true; state.selectedFolder="Card"; state.game={game:{folder:"Card",default_edition:"standard",default_release:"retail",releases:[{edition:"standard",name:"retail"},{edition:"deluxe",name:"retail"}]}}; renderDetails()`);
+  const markup = b.element('detail-body').innerHTML;
+  assert.match(markup, /Default · standard \/ retail/);
+  const options = [...markup.matchAll(/<option value="([^"]+)">((?:standard|deluxe) \/ retail)<\/option>/g)];
+  assert.deepEqual(options.map(([, , label]) => label), ['standard / retail', 'deluxe / retail']);
+  for (const [, value, label] of options) {
+    const [edition] = label.split(' / ');
+    const select = b.element('export-edition');
+    const optionValue = value.replaceAll('&quot;', '"');
+    select.value = optionValue;
+    await select.listeners.change();
+    assert.equal(b.element('detail-title').textContent, titles[edition]);
+    assert.equal(select.value, optionValue);
+  }
+  assert.deepEqual(requests, [
+    {folder:'Card',edition:'standard',release:'retail'},
+    {folder:'Card',edition:'deluxe',release:'retail'}
+  ]);
 });
 
 

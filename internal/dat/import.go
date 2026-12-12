@@ -949,10 +949,6 @@ func bundleGamesBy(games []datGame, analyze func(string) (string, contentidentit
 	return bundles
 }
 
-func hasFolderDiscriminator(releases []datGame) bool {
-	return len(folderDiscriminatorTokens(releases)) > 0
-}
-
 func groupParentID(game datGame) string {
 	return game.CloneOf
 }

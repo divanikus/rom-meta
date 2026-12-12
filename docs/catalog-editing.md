@@ -177,7 +177,9 @@ LaunchBox. The CLI remains available through the same exporter.
    neither require a destination nor start an export.
    **Preview in new tab** opens an independent snapshot of this exact profile;
    the original setup keeps its paths, ROM selection and edits. Change settings
-   in setup and open another preview to compare. The preview is a catalog projection;
+   in setup and open another preview to compare. When two editions use the same
+   release key, choose the edition and release together in the preview selector.
+   The preview shows the catalog projection.
    **Prepare export plan** still checks actual ROM matches and native writes.
 4. **Save destination** stores the paths and a reference to the selected saved
    profile in `config/export-destinations.yaml`. Unsaved policy edits are stored

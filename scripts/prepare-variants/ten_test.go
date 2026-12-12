@@ -76,8 +76,7 @@ func TestTEnGameOnlyStageDoesNotRequireLocalROMs(t *testing.T) {
 				t.Fatal("preview wrote stage")
 			}
 			o.Apply = true
-			r, err = run(o)
-			if err != nil {
+			if _, err = run(o); err != nil {
 				t.Fatal(err)
 			}
 			name := filepath.Join(o.Out, "platforms", m.Entries[0].Platform, "Original", "game.yaml")

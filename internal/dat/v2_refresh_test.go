@@ -36,6 +36,35 @@ func refreshed(t *testing.T, before, after []*cm.Card) ([]*cm.Card, []v2MediaMov
 	return cards, moves
 }
 
+func TestV2RefreshAfterFoldSharesDirectDisc(t *testing.T) {
+	old := refreshInput(t, "Quest", refreshGame("Quest", "1", "a"))
+	// Fold kept the standalone release's DAT authority and moved its
+	// identical files to the disc shared with the boxed edition.
+	r := old.Game.Editions["base"].Releases["Quest"]
+	r.DiscSet = &cm.DiscSet{Discs: []cm.Disc{{Number: 1, Disc: "Quest"}}}
+	old.Game.Discs = map[string]*cm.Entry{"Quest": {}, "Setup": {}}
+	old.Game.Editions["boxed"] = &cm.Edition{Releases: map[string]*cm.Release{
+		"Quest": {DiscSet: &cm.DiscSet{Discs: []cm.Disc{{Number: 1, Disc: "Quest"}, {Number: 2, Disc: "Setup"}}}},
+	}}
+	f := &old.Fingerprints.Items[0]
+	f.Disc, f.Release, f.Edition = "Quest", "", ""
+	before := []*cm.Card{old}
+	if err := cm.Validate(before); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		cards, moves := refreshed(t, before, []*cm.Card{refreshInput(t, "Quest", refreshGame("Quest", "2", "a"))})
+		if len(cards) != 1 || len(moves) != 0 || len(old.Fingerprints.Items) != 1 || f.Disc != "Quest" ||
+			r.Authority["entry_id"].Value != "2" || v2Field(f.Extra, "source", "entry_id") != "2" {
+			t.Fatal("lost the shared file or its DAT authority")
+		}
+	}
+	changed := refreshInput(t, "Quest", refreshGame("Quest", "2", "b"))
+	if _, _, conflicts, err := refreshV2(before, []*cm.Card{changed}); err != nil || len(conflicts) == 0 {
+		t.Fatal("changed disc was not held for review", conflicts, err)
+	}
+}
+
 func TestV2RefreshSwapPreservesReviewedOwners(t *testing.T) {
 	const a = "Quest (USA) (Beta 6)"
 	const b = "Quest (USA) (Beta 7)"

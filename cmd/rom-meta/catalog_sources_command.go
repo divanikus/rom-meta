@@ -887,10 +887,6 @@ func formatCatalogFoldRefs(refs []catalogfold.GameRef) string {
 	return strings.Join(values, ", ")
 }
 
-func formatCatalogFoldEvidence(evidence []catalogfold.Evidence) string {
-	return strings.Join(formatCatalogFoldEvidenceItems(evidence), ", ")
-}
-
 func formatCatalogFoldEvidenceItems(evidence []catalogfold.Evidence) []string {
 	if len(evidence) == 0 {
 		return []string{"none"}
@@ -1003,23 +999,6 @@ func renderCatalogEmptyDetails(b *strings.Builder, games []catalogstate.GameRef,
 	}
 	if omitted := len(games) - limit; omitted > 0 {
 		fmt.Fprintf(b, "... %s more\n", formatCount(omitted))
-	}
-}
-
-func printCatalogPlatformDetails(platforms []catalogstate.PlatformStatus) {
-	if len(platforms) == 0 {
-		return
-	}
-	fmt.Println()
-	fmt.Println("By platform:")
-	for _, platform := range platforms {
-		fmt.Printf("- %s: %d games, %d releases, %d with source data, %d empty\n",
-			platform.Platform,
-			platform.GameCount,
-			platform.ReleaseCount,
-			platform.GamesWithSourceData,
-			platform.EmptyPlaceholderCount,
-		)
 	}
 }
 

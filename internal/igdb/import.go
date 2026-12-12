@@ -1572,14 +1572,6 @@ func parseScalar(value string) string {
 	return value
 }
 
-func splitKV(value string) (string, string, bool) {
-	key, raw, ok := strings.Cut(value, ":")
-	if !ok {
-		return "", "", false
-	}
-	return strings.TrimSpace(key), strings.TrimSpace(raw), true
-}
-
 func yamlString(value string) string {
 	return strconv.Quote(value)
 }

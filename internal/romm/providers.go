@@ -18,7 +18,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -930,68 +929,6 @@ func verifyProviderResponse(entry Entry, after map[string]json.RawMessage) error
 	return nil
 }
 
-// PrintProviderSummary presents the exact intended scope without requiring JSON tooling.
-func PrintProviderSummary(w io.Writer, p *Plan) {
-	if p.Operation != providerImport {
-		return
-	}
-	games := map[string]bool{}
-	changed := 0
-	counts := map[string]int{}
-	metadata := map[string]int{}
-	verified := 0
-	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(table, "ROM ID\tCatalog game\tIGDB\tSS\tLaunchBox\tHasheous\tExact verification")
-	for _, e := range p.Entries {
-		games[e.Source.Game] = true
-		if len(e.Form) > 0 || e.Cover != nil || e.Manual != nil {
-			changed++
-		}
-		cols := []string{}
-		for _, name := range []string{"igdb", "screenscraper", "launchbox", "hasheous"} {
-			s, ok := e.Providers.Slots[name]
-			v := "-"
-			if ok {
-				counts[name]++
-				v = strconv.FormatInt(s.ID, 10)
-				if len(s.Metadata) > 0 {
-					metadata[name]++
-					v += "+data"
-				} else {
-					v += " ID-only"
-				}
-				if s.Preserved != "" {
-					v += " preserved"
-				}
-			}
-			cols = append(cols, v)
-		}
-		flags := []string{}
-		for k, v := range e.Providers.Verification.Flags {
-			if v {
-				flags = append(flags, strings.TrimSuffix(k, "_match"))
-			}
-		}
-		sort.Strings(flags)
-		if len(flags) > 0 {
-			verified++
-		}
-		fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", e.ROM.ID, filepath.Base(e.Source.Game), cols[0], cols[1], cols[2], cols[3], strings.Join(flags, ","))
-	}
-	table.Flush()
-	for _, entry := range p.Entries {
-		changes := humanChanges(entry)
-		if len(changes) > 0 {
-			fmt.Fprintf(w, "Changes id %d: %s\n", entry.ROM.ID, strings.Join(changes, "; "))
-		}
-	}
-	fmt.Fprintf(w, "Provider plan: %d files -> %d explicit catalog games; %d changed, %d preserved/no-op; %d exact-verified files; media %.2f MiB covers + %.2f MiB manuals.\n", len(p.Entries), len(games), changed, len(p.Entries)-changed, verified, float64(p.CoverBytes)/(1<<20), float64(p.ManualBytes)/(1<<20))
-	for _, name := range []string{"igdb", "screenscraper", "launchbox", "hasheous"} {
-		fmt.Fprintf(w, "%s: %d identities, %d metadata snapshots, %d ID-only.\n", name, counts[name], metadata[name], counts[name]-metadata[name])
-	}
-	fmt.Fprintln(w, "TGDB: ID references only. RetroAchievements: reference-only (no lookup/achievement claim). OpenVGDB: shared text/manual provenance; no native slot. EmuMovies: existing media profile, no video copy.\nOwner title, prose, manual dates and covers preserved. Native grouping uses provider game identity; verification is release/hash-specific. Review private JSON for exact scopes, hashes, skipped fields and recovery baselines.")
-}
-
 func allowedEditField(key string, providers bool) bool {
 	if key == "name" || key == "summary" || key == "raw_manual_metadata" {
 		return true
@@ -1053,47 +990,4 @@ func sameResourcePath(a, b string) bool {
 	left.RawQuery = lq.Encode()
 	right.RawQuery = rq.Encode()
 	return left.String() == right.String()
-}
-
-func humanChanges(entry Entry) []string {
-	var changes []string
-	keys := make([]string, 0, len(entry.Form))
-	for key := range entry.Form {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		value := entry.Form[key]
-		if strings.HasPrefix(key, "raw_") {
-			field := strings.TrimPrefix(key, "raw_")
-			var previous, next map[string]json.RawMessage
-			_ = json.Unmarshal(entry.Before[field], &previous)
-			_ = json.Unmarshal([]byte(value), &next)
-			fields := make([]string, 0, len(next))
-			for f := range next {
-				fields = append(fields, f)
-			}
-			sort.Strings(fields)
-			for _, f := range fields {
-				if !sameOptionalJSON(previous[f], next[f]) {
-					shown := string(next[f])
-					if len(shown) > 80 {
-						shown = shown[:80] + "..."
-					}
-					changes = append(changes, field+"."+f+"="+shown)
-				}
-			}
-		} else if (key == "name" || key == "summary") && rawString(entry.Before, key) == value {
-			continue
-		} else {
-			changes = append(changes, key+" set")
-		}
-	}
-	if entry.Cover != nil {
-		changes = append(changes, fmt.Sprintf("cover upload %d bytes", entry.Cover.Size))
-	}
-	if entry.Manual != nil {
-		changes = append(changes, fmt.Sprintf("manual upload %d bytes", entry.Manual.Size))
-	}
-	return changes
 }

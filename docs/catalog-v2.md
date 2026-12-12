@@ -185,7 +185,8 @@ without adding partial sets. The held disc retains its fingerprints,
 provider references and variant links. It cannot fill a playable slot.
 An unresolved physical default remains in `migration_review` even if
 only one unrelated playable release exists. The marker travels with the
-card and needs no journal to be read.
+card and needs no journal to be read. Folding cards together preserves this
+pending choice regardless of which card carried it.
 
 Explicit [review decisions](#review-disc-exceptions) take precedence.
 Pending, stale or invalid reviews still block migration, including
@@ -885,9 +886,11 @@ variants:
   cannot establish whether a final disc is missing. Review mastering-specific
   labels and separately named subtitles before relying on inferred sets.
 - A refresh retains existing placement, custom keys, defaults, provider data
-  and variants even without the review file. Missing rows, reassigned IDs
-  without corroboration, incompatible file inventories or ambiguous destinations
-  require review. A changed dump blocks the transaction, including any assumed
+  and variants even without the review file. If a fold shared the standalone
+  release's disc with a boxed edition, refresh uses the shared fingerprints
+  and keeps the DAT identity on the original release.
+  Missing rows, reassigned IDs without corroboration, incompatible file
+  inventories or ambiguous destinations require review. A changed dump blocks the transaction, including any assumed
   patch compatibility. A successful rename updates references and moves existing
   media together. Unsupported machine and disk dependencies stop the import.
 - Both storage layouts use a private platform stage. Allow space for a full

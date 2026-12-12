@@ -580,30 +580,6 @@ func printOpenVGDBResult(result openvgdb.ImportResult) {
 	fmt.Println("Result: dry run; add --apply to write source metadata")
 }
 
-func printOpenVGDBAssetResult(result openvgdb.AssetResult) {
-	fmt.Println("OpenVGDB artwork summary")
-	fmt.Printf("Scanned: %d platforms, %d games\n", result.PlatformCount, result.GameBundleCount)
-	fmt.Printf("Pass: %d/%d/%d/%d files (to download/existing/duplicate URL/total)\n", result.PlannedDownloadCount, result.ExistingFileCount, result.DuplicateURLCount, result.CandidateCount)
-	if result.Limit > 0 {
-		fmt.Printf("Limit: %d; skipped by limit: %d\n", result.Limit, result.SkippedByLimitCount)
-	}
-	if result.PlanPath != "" {
-		fmt.Printf("Plan: %s (%s, %d items)\n", result.PlanPath, result.PlanFormat, result.PlanItemCount)
-	}
-	if result.ManifestPath != "" {
-		fmt.Printf("Manifest: %s (jsonl, %d items)\n", result.ManifestPath, result.ManifestItemCount)
-	}
-	if result.Apply {
-		fmt.Printf("Downloads: %d completed, %d failed\n", result.DownloadedFileCount, result.FailedDownloadCount)
-		for _, failure := range result.Failures {
-			fmt.Printf("  failed: %s -> %s: %s\n", failure.URL, failure.Target, failure.Error)
-		}
-		printFetchApplied(result.FailedDownloadCount)
-		return
-	}
-	fmt.Println("Result: dry run; add --apply to download source media")
-}
-
 func printLaunchBoxResult(result launchbox.ImportResult) {
 	fmt.Println("LaunchBox metadata summary")
 	if result.Snapshot.Checked {
@@ -620,30 +596,6 @@ func printLaunchBoxResult(result launchbox.ImportResult) {
 		return
 	}
 	fmt.Println("Result: dry run; add --apply to download the snapshot and write source metadata")
-}
-
-func printLaunchBoxAssetResult(result launchbox.AssetResult) {
-	fmt.Println("LaunchBox artwork summary")
-	fmt.Printf("Scanned: %d platforms, %d games\n", result.PlatformCount, result.GameBundleCount)
-	fmt.Printf("Pass: %d/%d/%d/%d files (to download/existing/duplicate URL/total)\n", result.PlannedDownloadCount, result.ExistingFileCount, result.DuplicateURLCount, result.CandidateCount)
-	if result.Limit > 0 {
-		fmt.Printf("Limit: %d; skipped by limit: %d\n", result.Limit, result.SkippedByLimitCount)
-	}
-	if result.PlanPath != "" {
-		fmt.Printf("Plan: %s (%s, %d items)\n", result.PlanPath, result.PlanFormat, result.PlanItemCount)
-	}
-	if result.ManifestPath != "" {
-		fmt.Printf("Manifest: %s (jsonl, %d items)\n", result.ManifestPath, result.ManifestItemCount)
-	}
-	if result.Apply {
-		fmt.Printf("Downloads: %d completed, %d failed\n", result.DownloadedFileCount, result.FailedDownloadCount)
-		for _, failure := range result.Failures {
-			fmt.Printf("  failed: %s -> %s: %s\n", failure.URL, failure.Target, failure.Error)
-		}
-		printFetchApplied(result.FailedDownloadCount)
-		return
-	}
-	fmt.Println("Result: dry run; add --apply to download source media")
 }
 
 func printHasheousResult(result hasheous.ImportResult, causes ...error) {

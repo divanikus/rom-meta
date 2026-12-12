@@ -201,7 +201,7 @@ func Import(o Options) (result Result, err error) {
 	legacyIndex := map[string][]target{}
 	hashIndex := map[string][]target{}
 	fingerprintSizes := map[target]int64{}
-	cards := map[string]*card{}
+	var cards map[string]*card
 	prior := map[string][]target{}
 	add := func(name string, t target) {
 		k := nameKey(name)

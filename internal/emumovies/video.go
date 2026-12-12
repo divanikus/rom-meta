@@ -457,14 +457,6 @@ func (downloader *videoDownloader) successfulCandidates() []videoCandidate {
 	return append([]videoCandidate(nil), downloader.successful...)
 }
 
-func downloadVideoCandidates(client FTPClient, candidates []videoCandidate, concurrency int, progress taskprogress.Func) (downloaded, failed int, failures []Failure) {
-	downloader := startVideoDownloader(client, concurrency, progress)
-	for _, candidate := range candidates {
-		downloader.Enqueue(candidate)
-	}
-	return downloader.CloseAndWait()
-}
-
 func normalizedConcurrency(value, itemCount int) int {
 	if value < 1 {
 		value = 1
@@ -1229,25 +1221,11 @@ func isVideoFile(name string) bool {
 	}
 }
 
-func displayPlatformName(name string, registry *platformnames.Registry) string {
-	if registry != nil {
-		return registry.ForSource(name, platformnames.SourceEmuMovies)
-	}
-	return platformnames.ForSource(name, platformnames.SourceEmuMovies)
-}
-
 func emuMoviesPlatformCandidates(name string, registry *platformnames.Registry) []string {
 	if registry != nil {
 		return registry.CandidatesForSource(name, platformnames.SourceEmuMovies)
 	}
 	return platformnames.CandidatesForSource(name, platformnames.SourceEmuMovies)
-}
-
-func firstReleaseName(game catalogGame) string {
-	if len(game.Releases) == 0 {
-		return ""
-	}
-	return game.Releases[0].Name
 }
 
 func exactTitleKeys(value string) []string {
@@ -1354,13 +1332,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func ftpURL(scheme, host, remotePath string) string {
@@ -1842,33 +1813,6 @@ func serverName(host string) string {
 		return withoutPort
 	}
 	return strings.TrimSuffix(name, ":21")
-}
-
-func countIndent(line string) int {
-	count := 0
-	for _, r := range line {
-		if r != ' ' {
-			return count
-		}
-		count++
-	}
-	return count
-}
-
-func parseScalar(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) >= 2 {
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-		if value[0] == '"' && value[len(value)-1] == '"' {
-			return value[1 : len(value)-1]
-		}
-		if value[0] == '\'' && value[len(value)-1] == '\'' {
-			return value[1 : len(value)-1]
-		}
-	}
-	return value
 }
 
 func yamlString(value string) string {

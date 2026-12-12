@@ -509,15 +509,6 @@ func (downloader *candidateDownloader) record(result downloadResult) {
 	}
 }
 
-func downloadCandidates(candidates []assetCandidate, concurrency int, progress taskprogress.Func) (downloaded, failed int, failures []Failure) {
-	downloader := startCandidateDownloader("", concurrency, progress, nil)
-	for _, candidate := range candidates {
-		downloader.Enqueue(candidate)
-	}
-	downloaded, failed, failures, _ = downloader.CloseAndWait()
-	return downloaded, failed, failures
-}
-
 type assetPlanWriter struct {
 	path     string
 	tmpPath  string

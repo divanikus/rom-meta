@@ -52,12 +52,11 @@ func card(t *testing.T, root, system, folder, title, release, filename string, d
 func arcade(t *testing.T, root string) {
 	t.Helper()
 	platform(t, root, "arcade")
-	path := filepath.Join(root, "platforms", "arcade", "Game")
 	// Real MAME bindings deliberately use the shared physical Arcade folder.
 	if err := os.Rename(filepath.Join(root, "platforms", "arcade"), filepath.Join(root, "platforms", "Arcade")); err != nil {
 		t.Fatal(err)
 	}
-	path = filepath.Join(root, "platforms", "Arcade", "Game")
+	path := filepath.Join(root, "platforms", "Arcade", "Game")
 	put(t, filepath.Join(path, "game.yaml"), []byte("title: Arcade Game\ndescription: Arcade description\nreleases:\n  game1:\n    regions: [USA]\n    authority: {source: mame, entry_name: game1}\n    mame: {snapshot: test-snapshot}\n"))
 	put(t, filepath.Join(path, "fingerprints.yaml"), []byte("items: []\n"))
 	put(t, filepath.Join(path, "media", "game1", "box-front.usa.launchbox.png"), []byte("arcade cover"))

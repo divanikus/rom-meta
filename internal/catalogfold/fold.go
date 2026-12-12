@@ -1949,25 +1949,6 @@ func readFingerprintSequence(path string) (*yaml.Node, error) {
 	return items, nil
 }
 
-func blockEnd(lines []string, start, indent int) int {
-	for i := start + 1; i < len(lines); i++ {
-		if strings.TrimSpace(trimComment(lines[i])) == "" {
-			continue
-		}
-		if countIndent(lines[i]) <= indent {
-			return i
-		}
-	}
-	return len(lines)
-}
-
-func joinLines(lines []string) string {
-	if len(lines) == 0 {
-		return ""
-	}
-	return strings.Join(lines, "\n") + "\n"
-}
-
 func evidenceKey(e Evidence) string {
 	return e.Source + "\x00" + e.Field + "\x00" + e.Value
 }
@@ -2043,17 +2024,6 @@ func trimComment(line string) string {
 		}
 	}
 	return line
-}
-
-func countIndent(line string) int {
-	count := 0
-	for _, r := range line {
-		if r != ' ' {
-			return count
-		}
-		count++
-	}
-	return count
 }
 
 func parseScalar(value string) string {

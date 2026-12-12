@@ -3,11 +3,9 @@ package exporter
 import (
 	"archive/zip"
 	"context"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"rommeta/internal/catalogfs"
@@ -177,18 +175,6 @@ func (r *ExportResolver) resolveCatalogExport(input ExportInput, profile Profile
 	return record, nil
 }
 
-// CheckROMSetObservation detects membership additions/removals as well as stat
-// changes, including nested files. Stat facts are not content-integrity hashes.
-func CheckROMSetObservation(root, rom string, expected *CatalogObservation) error {
-	observed, err := ObserveCatalogInput(root, rom)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(expected, observed.Catalog) {
-		return fmt.Errorf("ROM-set input changed since planning: %s", rom)
-	}
-	return nil
-}
 func romsetEntry(root, path string, entry fs.DirEntry, legacyOnly bool) (bool, error) {
 	if legacyOnly || path == root || !entry.IsDir() {
 		return false, nil

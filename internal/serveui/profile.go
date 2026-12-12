@@ -2,7 +2,6 @@ package serveui
 
 import (
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -83,74 +82,6 @@ type description struct {
 	Language string `json:"language,omitempty"`
 	Source   string `json:"source,omitempty"`
 	Text     string `json:"text"`
-}
-
-func setMatchField(match *sourceMatch, value string) {
-	key, rawValue, ok := splitKeyValue(value)
-	if !ok {
-		return
-	}
-	parsed := parseSimpleScalar(rawValue)
-	switch key {
-	case "release":
-		match.Release = parsed
-	case "releases":
-		match.Releases = parseInlineList(rawValue)
-	case "title":
-		match.Title = parsed
-	case "region":
-		match.Region = parsed
-	case "platform":
-		match.Platform = parsed
-	case "release_date":
-		match.ReleaseDate = parsed
-	case "developer":
-		match.Developer = parsed
-	case "publisher":
-		match.Publisher = parsed
-	case "genres":
-		match.Genres = parseInlineList(rawValue)
-	case "themes":
-		match.Themes = parseInlineList(rawValue)
-	case "collections":
-		match.Collections = parseInlineList(rawValue)
-	case "franchises":
-		match.Franchises = parseInlineList(rawValue)
-	case "platforms":
-		match.Platforms = parseInlineList(rawValue)
-	case "max_players":
-		match.MaxPlayers = parsed
-	case "players":
-		match.Players = parsed
-	case "rating":
-		match.Rating = parsed
-	case "community_rating":
-		match.CommunityRating = parsed
-	case "rating_count":
-		match.RatingCount = parsed
-	case "alternate_titles":
-		match.AlternateTitles = parseInlineList(rawValue)
-	case "matched_query":
-		match.MatchedQuery = parsed
-	case "match_score":
-		match.MatchScore = parsed
-	}
-}
-
-func setTitleField(title *titleVariant, value string) {
-	key, rawValue, ok := splitKeyValue(value)
-	if !ok {
-		return
-	}
-	parsed := parseSimpleScalar(rawValue)
-	switch key {
-	case "title":
-		title.Title = parsed
-	case "region":
-		title.Region = parsed
-	case "language":
-		title.Language = parsed
-	}
 }
 
 func compactMatches(matches []sourceMatch) []sourceMatch {
@@ -383,77 +314,6 @@ func appendPreferredDescriptionsByLanguage(values []description, source string, 
 		}
 	}
 	return values
-}
-
-func parseInlineList(value string) []string {
-	value = strings.TrimSpace(value)
-	if !strings.HasPrefix(value, "[") || !strings.HasSuffix(value, "]") {
-		return nil
-	}
-	value = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(value, "["), "]"))
-	if value == "" {
-		return nil
-	}
-	var result []string
-	for _, part := range splitInlineList(value) {
-		parsed := parseSimpleScalar(part)
-		if parsed != "" {
-			result = append(result, parsed)
-		}
-	}
-	return uniqueStrings(result)
-}
-
-func splitKeyValue(value string) (string, string, bool) {
-	key, raw, ok := strings.Cut(value, ":")
-	if !ok {
-		return "", "", false
-	}
-	return strings.TrimSpace(key), strings.TrimSpace(raw), true
-}
-
-func splitInlineList(value string) []string {
-	var result []string
-	var b strings.Builder
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for _, r := range value {
-		switch {
-		case escaped:
-			b.WriteRune(r)
-			escaped = false
-		case r == '\\' && inDouble:
-			b.WriteRune(r)
-			escaped = true
-		case r == '\'' && !inDouble:
-			inSingle = !inSingle
-			b.WriteRune(r)
-		case r == '"' && !inSingle:
-			inDouble = !inDouble
-			b.WriteRune(r)
-		case r == ',' && !inSingle && !inDouble:
-			result = append(result, strings.TrimSpace(b.String()))
-			b.Reset()
-		default:
-			b.WriteRune(r)
-		}
-	}
-	result = append(result, strings.TrimSpace(b.String()))
-	return result
-}
-
-func parseSimpleScalar(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) >= 2 {
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-			return value[1 : len(value)-1]
-		}
-	}
-	return value
 }
 
 func uniqueStrings(values []string) []string {

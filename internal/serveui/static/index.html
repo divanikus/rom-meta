@@ -1292,6 +1292,7 @@
       state.detailPreview = null; state.detailPreviewError = "";
       renderDetails();
       const input = {folder:state.selectedFolder};
+      if (state.edition.startsWith("[")) [input.edition, input.release] = JSON.parse(state.edition);
       if (state.edition.startsWith("release:")) input.release = state.edition.slice(8);
       if (state.edition.startsWith("variant:")) input.variant = state.edition.slice(8);
       try {
@@ -1359,12 +1360,14 @@
     }
     function renderExportEdition(response) {
       const preview = state.detailPreview, releases = response.game.releases || [], variants = response.game.variants || [];
-      const initial = state.exportSettings.target === "launchbox" && state.exportSettings.launchbox_regions?.length ? "Region preference" + (!state.edition && preview?.release ? " · " + preview.release : "") : response.game.default_release ? "Default · " + response.game.default_release : releases.length === 1 ? "Default · " + releases[0].name : "Game-level metadata";
+      const selectedRelease = preview?.release && [preview.edition, preview.release].filter(Boolean).join(" / ");
+      const defaultRelease = response.game.default_release && [response.game.default_edition, response.game.default_release].filter(Boolean).join(" / ");
+      const initial = state.exportSettings.target === "launchbox" && state.exportSettings.launchbox_regions?.length ? "Region preference" + (!state.edition && selectedRelease ? " · " + selectedRelease : "") : defaultRelease ? "Default · " + defaultRelease : releases.length === 1 ? "Default · " + releaseLabel(releases[0]) : "Game-level metadata";
       const options = ['<option value="">' + escapeHTML(initial) + '</option>'];
-      for (const release of releases) options.push('<option value="release:' + escapeAttr(release.name) + '">' + escapeHTML(release.name) + '</option>');
+      for (const release of releases) options.push('<option value="' + escapeAttr(releaseOptionValue(release)) + '">' + escapeHTML(releaseLabel(release)) + '</option>');
       for (const variant of variants) options.push('<option value="variant:' + escapeAttr(variant.name) + '" title="' + escapeAttr(variant.name) + '">' + escapeHTML(variantLabel(variant, variants)) + '</option>');
       const canChoose = releases.length > 1 || variants.length > 0;
-      const edition = (preview?.variant ? variantLabel(variants.find((item) => item.name === preview.variant) || {name:preview.variant}, variants) : "") || preview?.release || (preview ? "Game-level selection" : "Selecting data…");
+      const edition = (preview?.variant ? variantLabel(variants.find((item) => item.name === preview.variant) || {name:preview.variant}, variants) : "") || selectedRelease || (preview ? "Game-level selection" : "Selecting data…");
       return '<div class="export-context"><div class="export-edition"><label for="export-edition">Edition</label>' + (canChoose ? '<select id="export-edition">' + options.join("") + '</select>' : '') + (canChoose ? "" : '<span class="secondary">' + escapeHTML(edition) + '</span>') + '</div>' +
         (state.editionFeedback ? '<div class="edition-feedback" role="status">' + escapeHTML(state.editionFeedback) + '</div>' : '') +
         (preview?.warnings?.length ? '<details class="export-warning"><summary>' + preview.warnings.length + ' selection notes</summary><ul>' + preview.warnings.map((note) => '<li>' + escapeHTML(note) + '</li>').join("") + '</ul></details>' : '') + '</div>';
@@ -1813,13 +1816,20 @@
       return '<section class="section"><h3>Playable editions · ' + sets.length + '</h3>' + editions + '</section>';
     }
 
+    function releaseOptionValue(release) {
+      return release.edition ? JSON.stringify([release.edition, release.name]) : "release:" + release.name;
+    }
+
+    function releaseLabel(release) {
+      return [release.edition, release.name].filter(Boolean).join(" / ");
+    }
+
     function renderFingerprintSection(game) {
       const releases = game.releases || [], variants = game.variants || [];
       const options = ['<option value="">All releases and variants</option>'];
       for (const release of releases) {
-        const key = release.edition ? JSON.stringify([release.edition, release.name]) : "release:" + release.name;
-        const label = [release.edition, release.name].filter(Boolean).join(" / ");
-        options.push('<option value="' + escapeAttr(key) + '"' + (state.fingerprintEdition === key ? ' selected' : '') + '>' + escapeHTML(label) + '</option>');
+        const key = releaseOptionValue(release);
+        options.push('<option value="' + escapeAttr(key) + '"' + (state.fingerprintEdition === key ? ' selected' : '') + '>' + escapeHTML(releaseLabel(release)) + '</option>');
       }
       for (const disc of game.discs || []) options.push('<option value="disc:' + escapeAttr(disc) + '"' + (state.fingerprintEdition === 'disc:' + disc ? ' selected' : '') + '>Disc · ' + escapeHTML(disc) + '</option>');
       for (const variant of variants) options.push('<option value="variant:' + escapeAttr(variant.name) + '"' + (state.fingerprintEdition === 'variant:' + variant.name ? ' selected' : '') + '>' + escapeHTML(variantLabel(variant,variants)) + '</option>');
@@ -2066,7 +2076,7 @@
           .concat(release.tags || [])
           .filter(Boolean)
           .join(" / ");
-        return '<div class="release-item"><div class="primary">' + escapeHTML([release.edition, release.name].filter(Boolean).join(" / ")) + '</div>' +
+        return '<div class="release-item"><div class="primary">' + escapeHTML(releaseLabel(release)) + '</div>' +
           (release.title ? '<div class="secondary">' + escapeHTML(release.title) + '</div>' : '') +
           (meta ? '<div class="chips">' + chips(meta.split(" / "), '') + '</div>' : '') +
           '</div>';

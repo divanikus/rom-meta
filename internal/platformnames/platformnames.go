@@ -61,7 +61,6 @@ type Registry struct {
 }
 
 var aliases = loadAliases(defaultAliasYAML)
-var cliAliases = loadCLIAliases(defaultAliasYAML)
 var defaultRegistry = registryFromAliasEntries(parseAliasEntries(defaultAliasYAML))
 
 // DefaultRegistry returns the embedded platform registry.
@@ -408,20 +407,6 @@ func loadAliases(data string) map[string]aliasSet {
 	return result
 }
 
-func loadCLIAliases(data string) map[string]string {
-	entries := parseAliasEntries(data)
-	result := map[string]string{}
-	for _, entry := range entries {
-		canonical := canonicalPlatformName(entry.Match)
-		setCLIAlias(result, entry.Match, canonical)
-		setCLIAlias(result, canonical, canonical)
-		for _, value := range entry.Alias.Keys {
-			setCLIAlias(result, value, canonical)
-		}
-	}
-	return result
-}
-
 func parseAliasEntries(data string) []aliasEntry {
 	var entries []aliasEntry
 	var match string
@@ -485,18 +470,6 @@ func setAlias(result map[string]aliasSet, value string, alias aliasSet, replace 
 		return
 	}
 	result[aliasKey] = alias
-}
-
-func setCLIAlias(result map[string]string, value, canonical string) {
-	aliasKey := key(value)
-	canonical = strings.TrimSpace(canonical)
-	if aliasKey == "" || canonical == "" {
-		return
-	}
-	if existing, ok := result[aliasKey]; ok && existing != canonical {
-		return
-	}
-	result[aliasKey] = canonical
 }
 
 func (a aliasSet) sourceNames() []string {

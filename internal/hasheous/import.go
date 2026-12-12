@@ -1089,17 +1089,6 @@ func renderNotFoundMetadata(reason string) string {
 	return b.String()
 }
 
-func countIndent(line string) int {
-	count := 0
-	for _, r := range line {
-		if r != ' ' {
-			return count
-		}
-		count++
-	}
-	return count
-}
-
 func sortedMapKeys(values map[string]string) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {

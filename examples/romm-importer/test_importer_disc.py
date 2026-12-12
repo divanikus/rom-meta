@@ -54,6 +54,10 @@ class DiscImporterTest(unittest.TestCase):
             def lookup(self, query):
                 value = copy.deepcopy(self.value)
                 value.update(platform=query["platform"], system="3do", game_binding=query.get("game_binding", False), inputs=[])
+                if query.get("media"):
+                    value["media_mode"] = query["media"]
+                    for card in value["cards"].values():
+                        card["assets"] = [asset for asset in card["assets"] if asset["kind"] == "box-front"]
                 for observed in query["inputs"]:
                     item = copy.deepcopy(self.value["inputs"][0])
                     item.update(outer=observed["outer"], payload=observed["payload"], disc=observed["disc"])
@@ -108,6 +112,31 @@ class DiscImporterTest(unittest.TestCase):
         snapshot["files"][0]["file_size_bytes"] += 1
         with self.assertRaisesRegex(ValueError, "members differ"):
             self.runtime.verify_input(snapshot, imp.input_identity(expected, "3do"))
+
+    def test_refresh_rejects_stale_native_members_in_new_and_saved_plans(self):
+        self.runtime.rows[1]["files"][0]["file_size_bytes"] += 1
+        with self.assertRaisesRegex(ValueError, "members differ"):
+            imp.build_batch(self.runtime, self.api, self.root / "new-refresh.json", update_mode=True)
+
+        path = self.root / "saved-refresh.json"
+        # Model a plan saved by an importer that accepted the stale native list.
+        with patch.object(imp, "native_disc_files"):
+            plan = imp.build_batch(self.runtime, self.api, path, update_mode=True)
+        self.assertGreater(plan["changed"], 0)
+        with self.assertRaisesRegex(ValueError, "members differ"):
+            imp.run_batch(self.runtime, self.api, plan, path, self.root / "rejected-refresh.json")
+        self.assertEqual(self.runtime.updates, 0)
+        self.assertEqual(self.runtime.publications, 0)
+
+    def test_refresh_checks_native_members_without_an_extra_chd_read(self):
+        path = self.root / "refresh.json"
+        with patch.object(imp, "inspect_inputs", wraps=self.inspect) as inspect:
+            plan = imp.build_batch(self.runtime, self.api, path, update_mode=True)
+            self.assertEqual(inspect.call_count, 1)
+            self.assertGreater(plan["changed"], 0)
+            imp.run_batch(self.runtime, self.api, plan, path, self.root / "refresh-receipt.json")
+            self.assertEqual(inspect.call_count, 2)
+        self.assertEqual(self.runtime.updates, plan["changed"])
 
     def test_match_filters_before_limit_and_ambiguous_alias_is_rejected(self):
         path = self.root / "matched-plan.json"

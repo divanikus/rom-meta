@@ -10,27 +10,6 @@ import (
 	"rommeta/internal/catalogyaml"
 )
 
-// PlatformVersion only describes a native writer boundary. Portable cards
-// remain independently readable without either platform header.
-func PlatformVersion(dir string) (int, error) {
-	p := filepath.Join(dir, "_platform.yaml")
-	info, err := os.Lstat(p)
-	if os.IsNotExist(err) {
-		return 1, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	if !info.Mode().IsRegular() {
-		return 0, os.ErrInvalid
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return 0, err
-	}
-	return HeaderVersion(b)
-}
-
 // DetectPlatformVersion selects a writer for an existing platform or a
 // portable copy. A headerless card still declares its own schema. This is
 // routing only: writers must verify the entire graph or guard each v1 write.

@@ -728,39 +728,6 @@ func methodNotAllowed(w http.ResponseWriter) {
 	writeError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 }
 
-func leadingSpaces(value string) int {
-	count := 0
-	for _, r := range value {
-		if r != ' ' {
-			return count
-		}
-		count++
-	}
-	return count
-}
-
-func trimComment(line string) string {
-	inSingle := false
-	inDouble := false
-	for i, r := range line {
-		switch r {
-		case '\'':
-			if !inDouble {
-				inSingle = !inSingle
-			}
-		case '"':
-			if !inSingle {
-				inDouble = !inDouble
-			}
-		case '#':
-			if !inSingle && !inDouble {
-				return line[:i]
-			}
-		}
-	}
-	return line
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {

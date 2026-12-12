@@ -80,11 +80,6 @@ func DefaultSnapshotPath(dataRoot string) string {
 	return filepath.Join(dataRoot, ".rommeta", "sources", "openvgdb", "openvgdb.sqlite")
 }
 
-// EnsureSnapshot downloads the OpenVGDB release snapshot into .rommeta when missing.
-func EnsureSnapshot(dataRoot string) (SnapshotResult, error) {
-	return ensureSnapshot(dataRoot, defaultSnapshotURL)
-}
-
 // EnsureSnapshotFromURL downloads the OpenVGDB snapshot from a configured URL.
 func EnsureSnapshotFromURL(dataRoot, url string, progressCallbacks ...taskprogress.Func) (SnapshotResult, error) {
 	if strings.TrimSpace(url) == "" {
@@ -1010,61 +1005,8 @@ func yamlStringList(values []string) string {
 	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
-func writeFile(path, contents string) error {
-	if err := catalogfs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return catalogfs.WriteFile(path, []byte(contents), 0o644)
-}
-
 func renderNotFoundMetadata() string {
 	return fmt.Sprintf("    status: not_found\n    checked_at: %s\n", yamlString(time.Now().UTC().Format(time.RFC3339)))
-}
-
-func trimComment(line string) string {
-	inSingle := false
-	inDouble := false
-	for i, r := range line {
-		switch r {
-		case '\'':
-			if !inDouble {
-				inSingle = !inSingle
-			}
-		case '"':
-			if !inSingle {
-				inDouble = !inDouble
-			}
-		case '#':
-			if !inSingle && !inDouble {
-				return line[:i]
-			}
-		}
-	}
-	return line
-}
-
-func countIndent(line string) int {
-	count := 0
-	for _, r := range line {
-		if r != ' ' {
-			return count
-		}
-		count++
-	}
-	return count
-}
-
-func parseScalar(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) >= 2 {
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-		if value[0] == '"' && value[len(value)-1] == '"' {
-			return value[1 : len(value)-1]
-		}
-	}
-	return value
 }
 
 // Explicit same-card release associations can establish a regional name or a

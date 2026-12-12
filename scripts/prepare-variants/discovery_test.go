@@ -181,8 +181,7 @@ func TestDiscoveryReviewPersistsAcrossDATRevisionAndStagesRepeatedly(t *testing.
 		t.Fatal(r, err)
 	}
 	staged.Apply = true
-	r, err = run(staged)
-	if err != nil {
+	if _, err = run(staged); err != nil {
 		t.Fatal(err)
 	}
 	before := tree(t, staged.Out)

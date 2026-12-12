@@ -44,12 +44,6 @@ type tenSource struct {
 	languages []string
 }
 
-// readTEn reads a local published output list. No original game is inferred from
-// the output label, patch credits, header or a default catalog release.
-func readTEn(o options, name string, m *manifest) (*tenSource, error) {
-	return readTranslationDAT(o, datReference{Path: name}, m)
-}
-
 func readTranslationDAT(o options, ref datReference, m *manifest) (*tenSource, error) {
 	name := ref.Path
 	if o.Sources == "" {
