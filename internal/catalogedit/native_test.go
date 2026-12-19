@@ -38,6 +38,13 @@ items:
     file: {name: plus.sfc, note: keep}
 `
 
+func TestLegacyLibraryEditRejectsStructuredBase(t *testing.T) {
+	game := "title: Orbit\nvariants:\n  fan: {kind: translation, based_on: {disc: one}}\n"
+	if _, err := Apply([]byte(game), Patch{"title": "New"}); err == nil {
+		t.Fatal("accepted structured based_on in a legacy card")
+	}
+}
+
 func TestNativeRegisterAndScopedEdits(t *testing.T) {
 	for _, packed := range []bool{false, true} {
 		root := t.TempDir()
@@ -45,7 +52,8 @@ func TestNativeRegisterAndScopedEdits(t *testing.T) {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		for name, data := range map[string]string{"game.yaml": nativeEditorGame, "fingerprints.yaml": nativeEditorFP} {
+		game := nativeEditorGame + "  patch: {kind: hack, based_on: {disc: one}}\ndiscs: {one: {}}\n"
+		for name, data := range map[string]string{"game.yaml": game, "fingerprints.yaml": nativeEditorFP} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
 				t.Fatal(err)
 			}
@@ -83,8 +91,13 @@ func TestNativeRegisterAndScopedEdits(t *testing.T) {
 			},
 		}}
 		edits := []Edit{
+			{Target: Target{Kind: "library"}, Fields: Patch{"title": "New"}},
 			{Target: Target{Kind: "metadata", Edition: "plus"}, Fields: Patch{"publisher": "Owner"}},
 			{Target: Target{Kind: "source", Edition: "plus", Source: "service", Match: 0}, Fields: Patch{"title": "Curated"}},
+		}
+		draft, err := PreviewCardDocuments(root, "Console", "Orbit", card.Revision, edits, change)
+		if err != nil || draft.Card.Fields["title"] != "New" {
+			t.Fatalf("preview: %v %v", draft.Card.Fields, err)
 		}
 		p, err := SaveDocuments(root, "Console", "Orbit", card.Revision, edits, change)
 		if err != nil {
@@ -95,6 +108,9 @@ func TestNativeRegisterAndScopedEdits(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := cards[0].Game
+		if g.Title != "New" || g.Variants["fan"].BasedOn.Edition != "plus" || g.Variants["fan"].BasedOn.Release != "usa" || g.Variants["patch"].BasedOn.Disc != "one" {
+			t.Fatal(p.Card.YAML)
+		}
 		if g.Editions["original"].Releases["usa"].Title != "Orbit" || g.Editions["plus"].Releases["usa"].Title != "Corrected" || g.DefaultEdition != "plus" ||
 			!strings.Contains(p.Card.YAML, "Curated") || !strings.Contains(p.Card.YAML, "custom: keep") || !strings.Contains(p.Register.YAML, "note: keep") || len(cards[0].Fingerprints.Items) != 2 || !cards[0].Fingerprints.Items[1].FilenameHint() {
 			t.Fatal(p.Card.YAML, p.Register.YAML)

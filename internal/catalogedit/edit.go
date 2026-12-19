@@ -209,8 +209,16 @@ func Apply(data []byte, patch Patch) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if _, err := catalogyaml.Variants(doc.Root()); err != nil {
+	version, err := catalogschema.ExplicitNodeVersion(doc.Root())
+	if err != nil {
 		return nil, err
+	}
+	// Only legacy variants use scalar bases. Native edits validate typed
+	// references together with the final release and fingerprint register.
+	if version != 2 {
+		if _, err := catalogyaml.Variants(doc.Root()); err != nil {
+			return nil, err
+		}
 	}
 	return doc.Marshal()
 }
