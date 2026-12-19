@@ -1,54 +1,61 @@
 # RomMeta
 
-**Build one game catalog for ES-DE and LaunchBox.**
-RomMeta matches your ROMs and disc images to games, then fills in missing
-titles, descriptions, covers and videos. Your ROMs stay where they are.
+**Build one game catalog for ES-DE and LaunchBox.** RomMeta matches ROMs and disc images by checksum and fills in missing titles, descriptions, covers and videos. Your ROMs stay where they are.
 
-[Download RomMeta](https://github.com/divanikus/rom-meta/releases/latest) · [Get started](#install) · [Upgrading from 0.4.0](docs/upgrade-to-v2.md)
+[Download](https://github.com/divanikus/rom-meta/releases/latest) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [Build from source](#build-from-source) · [Documentation](#documentation)
 
 ![RomMeta showing a game card with artwork, metadata and alternate titles](docs/images/catalog-game-card.png)
 
-## What you can do with RomMeta
+## Features
 
-Use LaunchBox on a PC and ES-DE on a handheld? Pick covers, correct
-titles and edit descriptions once. Each device can have its own
-preferences for language, region and artwork.
+- **Reuse your work.** Pick artwork and correct titles once. Use different language and region preferences for a LaunchBox PC and an ES-DE handheld.
+- **Organize editions and releases.** *Mortal Kombat 3* and *Ultimate Mortal Kombat 3* can share a card while keeping their own titles and covers. Track revisions, regional releases, multi-disc sets, translations and hacks.
+- **Review changes.** Compare duplicate cards side by side. Enable catalog history before a merge or edit to undo and redo it later.
+- **Export offline.** Keep the catalog in readable YAML files alongside your media. Once prepared, it works locally without contacting providers again. You can also serve it over your network.
 
-RomMeta stores your catalog in readable YAML files alongside your media.
-Keep it locally or serve it over your network. Once the catalog is ready,
-you can export **offline**.
+## Compatibility
 
-| Destination | What RomMeta writes |
+| Input or destination | Support |
 | --- | --- |
-| ES-DE | Gamelists, artwork and videos for the games you have |
-| LaunchBox | Game entries, additional versions and media |
-| RomM | A separate, **highly experimental** importer updates games already scanned by RomM 5.4.1, 5.5.1 or 5.5.2 |
+| No-Intro and Redump | Import XML DATs and ZIPs with release names and checksums |
+| MAME and ScummVM | Import MAME `listxml` with matching classifications or a ScummVM game list |
+| EmulationStation | Enrich an existing catalog from gamelists and their media |
+| ES-DE | Create or update gamelists, artwork and videos |
+| LaunchBox | Add games, missing fields, additional versions and media |
+| RomM | Update scanned games through a separate [experimental importer](docs/romm-import-guide.md) for 5.4.1, 5.5.1 or 5.5.2 |
 
-The built-in ES-DE and LaunchBox exporters preserve existing fields,
-favorites and play history. Both support portable packages. IBM PC and
-ScummVM are excluded from export.
-
-**To get started**, bring a No-Intro or Redump DAT for one system.
-You can fetch descriptions and artwork without an account. You'll need
-your own ROMs when you export.
+The built-in ES-DE and LaunchBox exporters preserve existing fields, favorites and play history. Both support portable packages. IBM PC and ScummVM are excluded from built-in export.
 
 ## Install
 
-Choose the **rommeta** ZIP for Windows x64, Linux x64 or Linux ARM64.
-Verify its SHA-256 against `SHA256SUMS` and extract it. One executable
-includes the web interface, CLI and HTTP API.
+Download the **rommeta** ZIP for Windows x64, Linux x64 or Linux ARM64 from [Releases](https://github.com/divanikus/rom-meta/releases/latest). Compare its SHA-256 with the entry in `SHA256SUMS`, then extract it.
 
-From the extracted folder, create your catalog once with `init`.
-The `serve` command runs the web interface on your computer.
+The main executable includes the web interface, CLI and HTTP API. The optional **prepare-variants** helper links translations and hacks to their original games.
 
-**Windows PowerShell**
+## Build from source
+
+You'll need Git and Go 1.26.3 or later. These commands build both programs in `bin/` on Windows and Linux.
+
+```shell
+git clone https://github.com/divanikus/rom-meta.git
+cd rom-meta
+go build -o ./bin/ ./cmd/rom-meta ./scripts/prepare-variants
+```
+
+## Quick start
+
+Start with a No-Intro or Redump DAT for one system. You can build the catalog before you have ROMs on this computer. You'll need your own game files for export.
+
+Run the commands below from the extracted folder or `bin/`. Use `init` once to create the catalog. On subsequent starts, run only `serve`.
+
+### Windows PowerShell
 
 ```powershell
 .\rom-meta.exe init "$HOME\MyCatalog"
 .\rom-meta.exe serve --data-root "$HOME\MyCatalog" --edit
 ```
 
-**Linux**
+### Linux
 
 ```shell
 chmod +x ./rom-meta
@@ -56,105 +63,65 @@ chmod +x ./rom-meta
 ./rom-meta serve --data-root "$HOME/MyCatalog" --edit
 ```
 
-Open [localhost:8787](http://127.0.0.1:8787). Omit `--edit` for read-only
-access. Keep the catalog separate from your ROMs and frontend folders.
+Open [localhost:8787](http://127.0.0.1:8787) and select **Import your first DAT**. Omit `--edit` for read-only access. Keep the catalog, ROMs and frontend folders separate.
 
-## Manage your library in the browser
+New platforms use catalog v2. Existing platforms can stay on v1 or [migrate individually](docs/upgrade-to-v2.md).
+
+## Screenshots
 
 ### Import a platform
 
-A No-Intro or Redump DAT lists releases and file checksums. Choose
-**Import your first DAT**, open the XML or ZIP and review the counts.
-New platforms use catalog v2. Existing catalogs can stay on v1.
+Open a DAT or ZIP and check how many games, releases and files RomMeta found before importing.
 
 ![DAT import plan with game, release and fingerprint counts](docs/images/0.4.0-import.jpg)
 
-### Fetch descriptions, covers and videos
+### Fetch metadata and media
 
-Select one or more platforms and choose **Fetch metadata**. LaunchBox
-and OpenVGDB work without an account. Their first download can be large.
-IGDB and ScreenScraper require credentials. Hasheous helps identify files
-by hash. EmuMovies artwork and videos require FTP access.
+Select one or more platforms. LaunchBox and OpenVGDB work without an account. Their initial downloads can be large. IGDB and ScreenScraper require credentials. Hasheous identifies games by hash. EmuMovies provides artwork and video with FTP access.
 
 ![Metadata sources and download options for two selected platforms](docs/images/0.4.0-fetch.jpg)
 
-### Decide which games belong together
+### Review duplicates
 
-Compare possible duplicates side by side in **Merge**. Review the proposed
-card, keep unrelated games separate and apply your decisions as a batch.
+Compare cards with the proposed result in **Merge**. Keep unrelated games separate and apply your decisions as a batch.
 
 ![Two cards beside the proposed merge result and review progress](docs/images/0.4.0-merge.jpg)
 
-### Edit games, editions and releases
+### Edit a game
 
-*Mortal Kombat 3* and *Ultimate Mortal Kombat 3* can share a game card
-and still have their own titles and covers. Each edition can have
-regional releases, revisions and multi-disc sets. A translation can
-point to its exact base release.
-
-**Edit card** lets you correct individual fields. Switching tabs keeps
-your draft. **Done** saves it and **Discard** cancels it.
+Switching tabs keeps your draft. **Done** saves the changes and **Discard** cancels them. Recorded edits appear in **Settings → Catalog history**.
 
 ![Editing a source description on a game card with Done and Discard controls](docs/images/0.4.0-edit.jpg)
 
-Enable history before a merge or edit to undo and redo it later in
-**Settings → Catalog history**.
+### Choose export settings
 
-## Export to a frontend
-
-In **Operations → Add job → Export**, select the ROM folder and the
-ES-DE data directory or LaunchBox installation on the server. Save a
-profile to reuse your language, title and artwork preferences.
+In **Operations → Add job → Export**, select the ROM folder and the ES-DE data directory or LaunchBox installation on the machine running RomMeta. Save your preferences as a profile.
 
 ![Export profile with language, title and artwork preferences](docs/images/0.4.0-profile.jpg)
 
-A checksum can identify a renamed ROM. For uncertain matches, pick the
-right game or skip the file. The preview shows what will change.
+### Preview the export
+
+Check suggested matches and skip uncertain files. Back up your destination and close the frontend before applying. Catalog history cannot undo frontend writes.
 
 ![Reviewing suggested matches and selecting which files to include](docs/images/0.4.0-export-review.jpg)
 
-Back up your destination and close the frontend before applying.
-Catalog history covers recorded catalog changes only. It cannot undo
-writes to a frontend.
+## Command line
 
-## Other ways to use RomMeta
-
-- **Other inputs.** Import MAME `listxml` with matching classifications
-  or a ScummVM game list. Existing EmulationStation gamelists can enrich
-  games already in the catalog.
-- **Translations and hacks.** The separate [prepare-variants helper](docs/prepare-variants.md)
-  links translated or modified versions to the original game.
-- **Automation.** Use the [CLI](docs/cli-workflow.md) for batch jobs or query
-  a running server at `/v1`. The interactive API reference is at `/docs`.
-
-<details>
-<summary>Preview an export from the command line</summary>
-
-With `rom-meta` on your PATH, replace the example paths with your own.
-Add `--apply` after reviewing the plan.
+With `rom-meta` on your PATH, you can preview an export from a prepared catalog. Replace the example paths with your own and add `--apply` after reviewing the plan.
 
 ```shell
 rom-meta export --target es-de --platform nes --data-root "/path/to/catalog" --rom-root "/path/to/roms/nes" --destination "/home/player/ES-DE"
 rom-meta export --target launchbox --platform nes --data-root "D:\Catalog" --rom-root "D:\ROMs\nes" --destination "D:\LaunchBox"
 ```
 
-</details>
+## Documentation
 
-<details>
-<summary>Build from source</summary>
+The [user guide](docs/README.md) covers provider setup, catalog management, translations and export. A running server offers catalog lookups under `/v1` and interactive API documentation at `/docs`.
 
-Use the Go version in [go.mod](go.mod). On Windows use `-o bin/rom-meta.exe`.
+## Contributing
 
-```shell
-git clone https://github.com/divanikus/rom-meta.git
-cd rom-meta
-go build -o bin/rom-meta ./cmd/rom-meta
-```
+[Report a bug](https://github.com/divanikus/rom-meta/issues) with your RomMeta version, operating system and steps to reproduce it. Use sample data and leave out credentials. See [Contributing](CONTRIBUTING.md) for build and test instructions.
 
-</details>
+## License
 
-RomMeta is pre-stable and distributed under the [MIT license](LICENSE).
-It includes no ROMs, BIOS files, provider databases or downloaded artwork.
-Third-party licenses and provider terms apply.
-
-[Documentation](docs/README.md) · [Provider setup](docs/source-setup.md) · [Experimental RomM importer](docs/romm-import-guide.md) · [Contributing](CONTRIBUTING.md)
+RomMeta is pre-stable and distributed under the [MIT license](LICENSE). It includes no ROMs, BIOS files, provider databases or downloaded artwork. Third-party licenses and provider terms apply.
