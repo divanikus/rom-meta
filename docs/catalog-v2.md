@@ -1,14 +1,26 @@
 # Portable catalog schema 2
 
-**Game → edition → release.** A release represents a regional version,
-revision or disc set. Hacks and translations belong to the game.
+In a Mega Drive collection, RomM listed *Mortal Kombat 3* twice. The
+second cover read *Ultimate Mortal Kombat 3*. With v2, one **game** card
+can hold both **editions**, each with its own title, cover and provider
+matches.
+
+On SNES, *Contra III: The Alien Wars* (USA), *Contra Spirits* (Japan) and
+*Super Probotector: Alien Rebels* (Europe) are three regional **releases**
+of one edition. Matching the release lets an exporter pick the right
+title for each ROM.
+
+A release can also represent a revision or a set of **discs**. For
+*Final Fantasy VII International* on PlayStation, one Japanese release
+groups three game discs with an optional *Perfect Guide* disc.
 
 [Upgrade from v1](upgrade-to-v2.md) · [Import a DAT](#import-and-refresh-an-isolated-v2-platform) · [Split editions](#split-editions-inside-a-native-card) · [Review discs](#prepare-v2-disc-proposals)
 
 ## Document pair
 
 `platforms/Console/Orbit/game.yaml` shows two editions. The original uses
-two discs and accepts a second pressing. The translation targets Plus.
+two discs and accepts a second pressing. Hacks and translations belong
+to the game. Here a fan translation targets the US release of Orbit Plus.
 
 ```yaml
 schema_version: 2
