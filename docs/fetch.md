@@ -8,7 +8,7 @@ working catalog on its existing schema.
 Set up accounts, keys and secret/env mappings with [source setup](source-setup.md).
 
 For a guided selected-platform workflow, use **Fetch metadata**
-in `serve --edit`. The [browser workflow](catalog-editing.md#enrich-a-platform)
+in `serve --edit`. The [browser workflow](catalog-editing.md#fetch-metadata)
 shares these provider routines and keeps progress available after browser closure.
 CLI fetch remains available independently, including its advanced options.
 

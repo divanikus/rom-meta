@@ -4,14 +4,17 @@ RomMeta prepares a local metadata catalog for ROM collections. Import DAT releas
 and checksum data, fetch provider metadata and artwork, review regional game
 bundles, then generate frontend metadata from the prepared catalog locally or over
 your network.
-Catalog data stays in readable YAML with source evidence and explicit overrides.
+
+A [v2 game card](docs/upgrade-to-v2.md#how-to-read-a-card) groups editions,
+regional releases and disc sets. Catalog data stays in readable YAML with
+source evidence and explicit overrides.
 Prepared [translations and hacks](docs/catalog-variants.md) can inherit metadata
 from their original game, with an optional exact release, while retaining their
 own fingerprints.
 
 ![RomMeta web browser showing a game card with cover artwork, metadata and alternate titles](docs/images/catalog-game-card.png)
 
-**0.4.0 is pre-stable.** Command names and catalog formats may change before 1.0.
+**RomMeta is pre-stable.** Command names and catalog formats may change before 1.0.
 RomMeta includes no ROMs, BIOS, provider database or downloaded artwork.
 
 ## Catalog inputs
@@ -94,6 +97,8 @@ rom-meta sources list --data-root "/path/to/catalog"
 
 Imports create new platforms in [schema 2](docs/catalog-v2.md) and keep the
 current format on refresh. Use `--schema 1` to create a legacy platform.
+If you already have a library, see [what changed in 0.5.0](docs/releases/0.5.0.md)
+and [how to migrate one platform](docs/upgrade-to-v2.md).
 
 Follow [source setup](docs/source-setup.md) for accounts/credentials and
 `config/sources.yaml`. Then preview enrichment, apply and review folds:
@@ -133,8 +138,9 @@ catalog version and counts for games, editions, releases and fingerprints. The c
 
 Select platforms, choose **Fetch metadata**, then pick providers, data types and
 parallel workers. Jobs run or join the queue. Close the browser and return to
-**Operations** to follow progress or retry failed stages; the server must stay
-running. Restarting it clears the operation history.
+**Operations** to follow progress or retry failed stages. Restarting the
+server clears the job list. Recorded [catalog history](docs/catalog-backups.md#local-history)
+survives restarts and supports undo and redo.
 
 ![Metadata source selection for two platforms](docs/images/0.4.0-fetch.jpg)
 
@@ -233,6 +239,8 @@ Results may be incomplete or incorrect.
 ## Documentation and development
 
 - [Documentation index](docs/README.md)
+- [0.5.0 release notes](docs/releases/0.5.0.md)
+- [The new game card and migration from v1](docs/upgrade-to-v2.md)
 - [0.4.0 release notes](docs/releases/0.4.0.md)
 - [0.3.0 release notes](docs/releases/0.3.0.md)
 - [0.2.0 release notes](docs/releases/0.2.0.md)

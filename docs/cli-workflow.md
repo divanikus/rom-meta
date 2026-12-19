@@ -7,7 +7,8 @@ manual hash/review plan. Use `rom-meta help <command>` or `--help` for flags.
 New platforms use [schema 2](catalog-v2.md#import-and-refresh-an-isolated-v2-platform).
 Refresh keeps the platform's existing schema. For a new legacy platform,
 pass `--schema 1` on both preview and apply. A conflicting explicit version
-stops import. Use catalog migration to convert an existing platform.
+stops import. To convert an existing platform, follow the
+[migration and rollback guide](upgrade-to-v2.md#migrate-one-platform).
 
 ## 1. Initialize and import a DAT
 

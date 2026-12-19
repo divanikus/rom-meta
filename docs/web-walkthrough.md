@@ -3,6 +3,11 @@
 These screenshots use a small synthetic library: the games, descriptions and
 artwork are original demonstration data, not a downloadable ROM collection.
 
+A new platform uses catalog v2. Importing an updated DAT preserves the
+existing format. To upgrade a v1 platform, use the [CLI migration guide](upgrade-to-v2.md).
+On an editable server, open **Settings → Catalog history** to review
+[recorded changes](catalog-backups.md#local-history) and preview undo or redo.
+
 ## Start and import
 
 ```shell

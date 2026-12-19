@@ -1,5 +1,9 @@
 # Portable catalog schema 2
 
+For a first upgrade, start with [the v1 to v2 walkthrough](upgrade-to-v2.md).
+For the YAML fields, see the [document pair](#document-pair) and
+[interpretation rules](#interpretation).
+
 ## Inspect a platform
 
 ```shell
@@ -12,7 +16,7 @@ schema, title, edition, release, official set, disc, variant and fingerprint
 counts, metadata defaults and review holds. A hold keeps evidence visible.
 Broken references or a missing companion stop inspection.
 
-Use isolated fixtures. Inspection needs no index, settings, network, journal
+Inspection needs no index, settings, network, journal
 or platform header and makes no changes. It holds the platform in memory.
 To inspect a [v1 catalog](portable-metadata.md), use the same command.
 Earlier v2 examples
@@ -893,9 +897,10 @@ variants:
   inventories or ambiguous destinations require review. A changed dump blocks the transaction, including any assumed
   patch compatibility. A successful rename updates references and moves existing
   media together. Unsupported machine and disk dependencies stop the import.
-- Both storage layouts use a private platform stage. Allow space for a full
-  copy, including media. Add `--history` for a cost preview and keep it on
-  apply for local undo and redo. A no-op leaves bytes and history alone.
+- In both storage layouts, allow space for staged documents and media
+  affected by the import. Unrelated media stays in place. Add `--history`
+  for a cost preview and keep it on apply for local undo and redo.
+  A no-op leaves bytes and history alone.
   Share the platform without the review file, runtime directory or journal.
 
 ## When only a filename is known
