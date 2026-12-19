@@ -1,18 +1,25 @@
 # Portable catalog schema 2
 
-In a Mega Drive collection, RomM listed *Mortal Kombat 3* twice. The
-second cover read *Ultimate Mortal Kombat 3*. With v2, one **game** card
-can hold both **editions**, each with its own title, cover and provider
-matches.
+A RomMeta card describes one game on one platform. In v1, the card
+listed all releases together. When an expanded edition came out in
+several regions, there was no place to record what those releases
+had in common.
 
-On SNES, *Contra III: The Alien Wars* (USA), *Contra Spirits* (Japan) and
-*Super Probotector: Alien Rebels* (Europe) are three regional **releases**
-of one edition. Matching the release lets an exporter pick the right
-title for each ROM.
+Schema v2 adds an **edition** between the **game** and its **releases**.
+You can write one description for the game, choose a cover for each
+edition and give each regional release its local title.
 
-A release can also represent a revision or a set of **discs**. For
-*Final Fantasy VII International* on PlayStation, one Japanese release
-groups three game discs with an optional *Perfect Guide* disc.
+## Examples
+
+- **Two editions.** On the Mega Drive, RomMeta gave *Mortal Kombat 3*
+  and *Ultimate Mortal Kombat 3* the same title, making them look like
+  duplicates. Each edition can now keep its own title on the same card.
+- **Three regional releases.** On SNES, *Contra III: The Alien Wars* (USA),
+  *Contra Spirits* (Japan) and *Super Probotector: Alien Rebels* (Europe)
+  belong to one edition. An exporter can use the title of the matched release.
+- **One release on four discs.** The Japanese PlayStation release of
+  *Final Fantasy VII International* includes three game discs and an
+  optional *Perfect Guide* disc.
 
 [Upgrade from v1](upgrade-to-v2.md) · [Import a DAT](#import-and-refresh-an-isolated-v2-platform) · [Split editions](#split-editions-inside-a-native-card) · [Review discs](#prepare-v2-disc-proposals)
 
