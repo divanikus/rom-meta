@@ -1,83 +1,47 @@
-# Upgrading to RomMeta 0.5.0 and catalog v2
+# Upgrading to RomMeta 0.5.0
 
-**You can upgrade RomMeta and keep your existing catalog.** Installing the
-executable, opening the library and refreshing a DAT all leave the platform's
-schema in place. You can migrate one platform at a time without importing the
-DAT again or downloading metadata and artwork again.
-
-| Starting point | What to do |
-| --- | --- |
-| Empty library | [Import a DAT](web-walkthrough.md#start-and-import). New platforms use v2 by default. |
-| Existing v1 library | Keep using it, or follow the CLI steps below to organize editions and discs. |
-| Existing v2 platform | Skip migration. You can [split editions inside a card](catalog-v2.md#split-editions-inside-a-native-card) later. |
-| Another tool writes v1 only | Keep that platform on v1 until the writer supports v2. For a new legacy platform, pass `--schema 1` on both DAT preview and apply. |
+**Already using v1?** You can keep it. New platforms use v2 by default.
+Refreshing a DAT preserves the platform's format. [Migrate one platform](#migrate-one-platform)
+to organize editions and discs without fetching metadata again.
 
 ## How to read a card
 
-The game stays in its platform folder. Inside `game.yaml`, the game owns
-**editions**, and each edition owns **releases**. Put information at the
-narrowest level where it applies. For example, a US title can override the
-edition title without changing what the European release displays.
-
-| Where | Example | What belongs there |
+| Level | Example | What it holds |
 | --- | --- | --- |
-| Game | Orbit | Shared description and artwork |
-| Edition | Original or Plus | A distinct published version with its own title, cover or provider record |
-| Release | Plus for the US | A specific regional release, revision or disc set |
-| Disc | Play disc, bonus disc | A disc referenced by a numbered slot in a release's `disc_set` |
-| Variant | French fan translation | A translation or hack with its own file evidence and an optional `based_on` reference |
+| Game | Orbit | Shared title, description and artwork |
+| Edition | Orbit Plus | Its own title, cover and provider matches |
+| Release | Plus (USA) | A region, revision or disc set |
+| Disc | Bonus disc | A disc referenced by a release's `disc_set` |
 
-A cartridge release needs no disc list. A disc release can have one or
-more slots, including optional bonuses and alternative pressings for the
-same slot. One disc can appear in several sets. A
-[separately distributed add-on](catalog-v2.md#separately-distributed-add-ons)
-has its own card with `addon_for`. Only that special card uses
-`schema_version: 3` in `game.yaml` with a v2 fingerprint register.
-
-Mapping keys are local. Two editions can both have a release called `usa`.
-The pair `edition` and `release` identifies the intended one within the card.
-`default_edition` and `default_release` choose metadata defaults. They cannot
-verify a ROM or choose a boot disc.
+Hacks and translations live under `variants`. Each can have its own
+fingerprints and name its base with `based_on`. Two editions can both have a
+`usa` release. Use the edition and release keys together.
 
 ## Migrate one platform
 
-1. Finish active jobs, stop `serve` and update the CLI and any other writers.
-   Keep an independent backup. Try a separate catalog copy first. The examples
-   use `./trial` as the catalog root and `Console` as the exact folder under
-   `platforms/`. Substitute both values throughout.
-2. Pause other writers and programs reading the files directly during apply,
-   undo or redo. Keep `.rommeta/` and the platform on the same filesystem with
-   file locks and replacement support. Migration stages metadata, including
-   whole changed `metadata.zip` archives. Separate media stays in place.
-   No hard links are required.
-3. Inspect the input, then preview the proposed migration. Both commands are
-   read-only.
+Back up the catalog and try a copy first. Replace `./trial` with the catalog
+root and `Console` with the exact folder under `platforms/`. Stop `serve` and
+other tools accessing the files. Update all writers before using v2.
+Keep `.rommeta/` and the platform on the [same filesystem](catalog-v2.md#migrate-an-isolated-platform).
+
+**1. Preview**
+ By default, ordinary releases stay in the `base` edition.
+You can [split them later](catalog-v2.md#split-editions-inside-a-native-card)
+or [specify editions now](#example-of-one-game-with-two-editions).
 
 ```shell
 rom-meta catalog inspect --data-root ./trial --platform Console --json
 rom-meta catalog migrate --data-root ./trial --platform Console --json
 ```
 
-Read the plan even if the command succeeds. Check `converted`, `native` and
-`holds`. A platform mixing v1 and v2, an empty platform or unresolved holds
-can block migration. `noop: true` with all cards native means you are done.
-Allow extra space above `cost.peak_bytes` for filesystem overhead and indexing.
+**2. Apply and verify**
 
-**By default, ordinary v1 releases stay together in the `base` edition.**
-A title containing “Plus” does not cause a split. To change placement, use
-the [reviewed example below](#example-of-one-game-with-two-editions) before
-applying. To check a specific card, run `catalog inspect` with the same root
-and platform plus `--preview-v2 --json` and read `preview_v2`. For optical
-platforms, see [disc assembly](catalog-v2.md#assemble-local-disc-sets) and
-[disc review](catalog-v2.md#defer-disc-review).
+Stop if `holds` are unresolved or `revision` is missing.
+If `noop` is true, the platform needs no changes. Allow space above
+`cost.peak_bytes`. Separate media stays in place, even without hard links.
 
-### Apply and verify
-
-Proceed only with a clear plan and a `revision`. Replace `REVISION` with that
-value. These commands assume default placement. For a custom plan, repeat
-every review and disc option from its preview. If you change
-the inputs or switch from the trial to your actual catalog, preview again
-there. Keep the review file unchanged between preview and apply.
+Replace `REVISION` with the preview's `revision`. Keep the same options and
+files. Preview again if you change the catalog root or inputs.
 
 ```shell
 rom-meta catalog migrate --data-root ./trial --platform Console --apply --revision REVISION --json
@@ -86,41 +50,23 @@ rom-meta validate ./trial
 rom-meta catalog history --data-root ./trial --platform Console --json
 ```
 
-Look for `published: true` and save the transaction `id`. Check the editions,
-release counts and fingerprints against your plan. Validation covers the
-whole library. Repeating the migration preview should now show `noop: true`.
-Before the next export, preview it with your usual profile and check title
-and media choices. Migration leaves export profiles unchanged.
+Check `published: true`, save the transaction `id` and compare the edition,
+release and fingerprint counts with your plan.
+
+**Undo and redo**
+
+Open **Settings → Catalog history** or use the
+[CLI](catalog-backups.md#inspect-and-reverse-a-transaction). Undo uses the
+migration ID. Redo uses the new ID returned by undo.
+
+**Interrupted migration?** Keep the journal and staged files. Follow
+[recovery](catalog-backups.md#recover-an-interrupted-migration) before writing again.
 
 ## Example of one game with two editions
 
-Here is a complete synthetic v1 `platforms/Console/Orbit/game.yaml`. The fan
-translation targets the US release of Orbit Plus.
-
-```yaml
-title: Orbit
-default_release: usa
-releases:
-  usa: {regions: [USA]}
-  plus-us: {title: Orbit Plus, regions: [USA]}
-variants:
-  fan:
-    kind: translation
-    based_on: plus-us
-    languages: [fr]
-```
-
-Its `fingerprints.yaml` identifies one file. The digest is illustrative.
-
-```yaml
-items:
-  - release: plus-us
-    file: {name: Orbit Plus.bin, size: 12, sha1: '1111111111111111111111111111111111111111'}
-```
-
-To place `plus-us` in a separate edition during migration, save this as
-`editions.yaml` beside the trial root. This is a review decision for the
-migrator. It stays outside the card.
+In v1, Orbit and Orbit Plus share a release list. The French translation
+targets `plus-us`. To give Plus its own edition, save this as `editions.yaml`
+and add `--review editions.yaml` to **both** `catalog migrate` commands above.
 
 ```yaml
 platform: Console
@@ -132,18 +78,19 @@ editions:
     releases: [plus-us]
 ```
 
-Use these commands **in place of the default migration commands** above.
-Check that `preview_v2` puts `usa` under `base` and `plus-us` under `plus`.
-Use the revision from the second command for the third.
+**Before** · `game.yaml` (v1)
 
-```shell
-rom-meta catalog inspect --data-root ./trial --platform Console --preview-v2 --review editions.yaml --json
-rom-meta catalog migrate --data-root ./trial --platform Console --review editions.yaml --json
-rom-meta catalog migrate --data-root ./trial --platform Console --review editions.yaml --apply --revision REVISION --json
+```yaml
+title: Orbit
+default_release: usa
+releases:
+  usa: {regions: [USA]}
+  plus-us: {title: Orbit Plus, regions: [USA]}
+variants:
+  fan: {kind: translation, based_on: plus-us, languages: [fr]}
 ```
 
-The resulting `game.yaml` keeps the original keys for compatibility.
-The translation now points to a specific edition and release.
+**After** · `game.yaml` (v2)
 
 ```yaml
 schema_version: 2
@@ -167,8 +114,16 @@ variants:
 legacy_keys: [Orbit]
 ```
 
-In `fingerprints.yaml` the file stays in a flat list. Its owner changes
-from `plus-us` to the pair `plus` and `plus-us`.
+The translation and file now point to `plus` / `plus-us`. The checksum is unchanged.
+
+<details>
+<summary>Compare fingerprints.yaml before and after</summary>
+
+```yaml
+items:
+  - release: plus-us
+    file: {name: Orbit Plus.bin, size: 12, sha1: '1111111111111111111111111111111111111111'}
+```
 
 ```yaml
 schema_version: 2
@@ -178,41 +133,7 @@ items:
     file: {name: Orbit Plus.bin, size: 12, sha1: '1111111111111111111111111111111111111111'}
 ```
 
-A fingerprint can also belong to a disc or a variant.
-[A filename alone](catalog-v2.md#when-only-a-filename-is-known) is a hint.
-Keep the patched file's fingerprints separate from those of its base.
+</details>
 
-## Undo, redo or recover
-
-Migration records history automatically. Open **Settings → Catalog history**
-on an editable server or use the CLI. For a completed migration, replace
-`MIGRATION_ID` with its `id`. Check `eligible` and the affected files before
-applying. Each preview supplies its own revision.
-
-```shell
-rom-meta catalog history undo MIGRATION_ID --data-root ./trial --json
-rom-meta catalog history undo MIGRATION_ID --data-root ./trial --apply --revision UNDO_REVISION --json
-```
-
-To reapply the migration, use the **new transaction ID returned by undo**.
-
-```shell
-rom-meta catalog history redo UNDO_ID --data-root ./trial --json
-rom-meta catalog history redo UNDO_ID --data-root ./trial --apply --revision REDO_REVISION --json
-```
-
-Later edits can block a reversal. Preserve those edits and inspect
-[transaction history](catalog-backups.md#inspect-and-reverse-a-transaction).
-If a write was **interrupted**, keep the journal, pending marker and staging
-files. Stop other access and follow [interrupted migration recovery](catalog-backups.md#recover-an-interrupted-migration)
-on the same host before attempting another write.
-
-## Share a catalog
-
-Share the platform's [portable files](catalog-storage.md), including referenced
-cards and any media you want to distribute. Leave `.rommeta/`, credentials and
-local settings out. Recipients can read the cards without your history.
-Undo requires the matching files and local history.
-
-See the [v2 reference](catalog-v2.md#document-pair) for the full document pair
-and [release notes](releases/0.5.0.md) for other changes.
+To [share a catalog](catalog-storage.md), include referenced cards and media.
+Leave out `.rommeta/`, credentials and local settings.
