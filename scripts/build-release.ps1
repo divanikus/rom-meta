@@ -22,9 +22,10 @@ try {
     $revision = (git rev-parse --short=12 HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify source revision.' }
     New-Item -ItemType Directory -Path $releaseRoot | Out-Null
-    $publicManifest = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'packaging/public-files.json') | ConvertFrom-Json
+    $manifestPath = 'packaging/public-files.json'
+    $publicManifest = Get-Content -Raw -LiteralPath (Join-Path $repoRoot $manifestPath) | ConvertFrom-Json
     if ($publicManifest.schema_version -ne 1) { throw 'Unknown public file manifest.' }
-    $trackedDocs = @($publicManifest.files | Where-Object { $_ -in @('README.md', 'LICENSE', 'CONTRIBUTING.md', 'AGENTS.md', 'go.mod', 'go.sum') -or $_.StartsWith('docs/') -or $_.StartsWith('examples/') })
+    $trackedDocs = @($publicManifest.files | Where-Object { $_ -in @('README.md', 'LICENSE', 'CONTRIBUTING.md', 'AGENTS.md', 'go.mod', 'go.sum', $manifestPath) -or $_.StartsWith('docs/') -or $_.StartsWith('examples/') })
     $trackedDocs += @(git ls-files 'examples/romm-importer/*')
     if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate public examples.' }
     $trackedDocs = @($trackedDocs | Sort-Object -Unique)
@@ -109,6 +110,15 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Build failed for $targetOS/$targetArch" }
             $archive = Join-Path $releaseRoot "$packageName.zip"
             Compress-Archive -LiteralPath $packageRoot -DestinationPath $archive
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+            try {
+                $entry = "$packageName/$manifestPath"
+                if (!$zip.GetEntry($entry) -and !$zip.GetEntry($entry.Replace('/', '\'))) {
+                    throw "Missing $manifestPath in $archive"
+                }
+            } finally {
+                $zip.Dispose()
+            }
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
             $checksums += "$hash  $packageName.zip"
             Write-Output $archive
