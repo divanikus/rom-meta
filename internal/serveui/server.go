@@ -129,11 +129,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The embedded UI and operation progress do not read card data. Keep
+	// them available when a writer publishes a batch of catalog changes.
+	if _, asset := staticAssets[r.URL.Path]; asset {
+		s.handler.ServeHTTP(w, r)
+		return
+	}
+
 	// History diagnosis remains available after an interrupted migration.
 	// Applying an inverse acquires its own writer guard in the shared service.
 	var err error
 	switch r.URL.Path {
-	case "/api/catalog/history", "/api/catalog/history-usage":
+	case "/", "/api/catalog", "/api/operations", "/api/catalog/history", "/api/catalog/history-usage":
 	case "/api/catalog/history-apply", "/api/catalog/fold-apply":
 		err = catalogaccess.Check(s.root)
 	case "/api/catalog/edit":
@@ -155,7 +162,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
-		writeError(w, http.StatusServiceUnavailable, errors.New("catalog temporarily unavailable during migration"))
+		writeError(w, http.StatusServiceUnavailable, errors.New("catalog temporarily unavailable during publication or migration"))
 		return
 	}
 	s.handler.ServeHTTP(w, r)

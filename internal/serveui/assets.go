@@ -52,16 +52,18 @@ var catalogEditJS = catalogFoldJS + catalogInlineJS
 var catalogRegisterJS = catalogDiscSetJS + "\n" + catalogRegisterFormJS
 var nativeExportJS = exportSetupJS + exportReviewJS + exportProfileJS
 
+var staticAssets = map[string]struct{ contentType, body string }{
+	"/catalog-edit.js":     {"text/javascript; charset=utf-8", catalogEditJS},
+	"/catalog-register.js": {"text/javascript; charset=utf-8", catalogRegisterJS},
+	"/catalog-edit.css":    {"text/css; charset=utf-8", catalogEditCSS},
+	"/library.js":          {"text/javascript; charset=utf-8", libraryJS},
+	"/library.css":         {"text/css; charset=utf-8", libraryCSS},
+	"/enrichment.js":       {"text/javascript; charset=utf-8", enrichmentJS},
+	"/export.js":           {"text/javascript; charset=utf-8", nativeExportJS},
+}
+
 func registerStaticAssets(mux *http.ServeMux) {
-	for path, asset := range map[string]struct{ contentType, body string }{
-		"/catalog-edit.js":     {"text/javascript; charset=utf-8", catalogEditJS},
-		"/catalog-register.js": {"text/javascript; charset=utf-8", catalogRegisterJS},
-		"/catalog-edit.css":    {"text/css; charset=utf-8", catalogEditCSS},
-		"/library.js":          {"text/javascript; charset=utf-8", libraryJS},
-		"/library.css":         {"text/css; charset=utf-8", libraryCSS},
-		"/enrichment.js":       {"text/javascript; charset=utf-8", enrichmentJS},
-		"/export.js":           {"text/javascript; charset=utf-8", nativeExportJS},
-	} {
+	for path, asset := range staticAssets {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
 				methodNotAllowed(w)

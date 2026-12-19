@@ -6,7 +6,38 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"rommeta/internal/catalogaccess"
 )
+
+func TestBrowserProgressDuringPublication(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "platforms"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	h, err := HandlerWithEditing(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := h.(*server)
+	s.operations = map[string]*libraryOperation{"job": {ID: "job", State: "enriching"}}
+	release, err := catalogaccess.Exclusive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, path := range []string{"/", "/library.js", "/library.css", "/api/catalog", "/api/operations", "/api/platforms", "/api/game"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		want := 200
+		if path == "/api/platforms" || path == "/api/game" {
+			want = 503
+		}
+		if w.Code != want || (path == "/api/operations" && !strings.Contains(w.Body.String(), "enriching")) {
+			t.Fatalf("%s: status %d, want %d", path, w.Code, want)
+		}
+	}
+}
 
 func TestBrowserMigrationAccess(t *testing.T) {
 	root := t.TempDir()
