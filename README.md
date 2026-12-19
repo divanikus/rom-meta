@@ -1,6 +1,6 @@
 # RomMeta
 
-**RomMeta fills in missing titles, descriptions, box art and videos for your ROM collection.** It matches ROMs and disc images by checksum and saves the results in a local catalog. Use it in ES-DE or LaunchBox, then set up a second device without scraping the same games again.
+**RomMeta helps you build and maintain a local metadata library for your ROM collection.** Import release lists from DAT files, collect descriptions, artwork and videos from multiple sources, and make your own corrections. You can reuse the same catalog for offline exports to ES-DE and LaunchBox.
 
 [Download](https://github.com/divanikus/rom-meta/releases/latest) · [Get started](#install) · [Import](#import-with-the-cli-or-web-ui) · [Export](#export-to-es-de-or-launchbox) · [Documentation](docs/README.md)
 
