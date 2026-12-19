@@ -29,9 +29,16 @@ type PreparedDocuments struct {
 }
 
 func PrepareDocuments(root, platform, folder, revision string, edits []Edit, register DocumentEdit) (PreparedDocuments, error) {
-	return prepareDocuments(root, root, platform, folder, revision, edits, register)
+	return prepareDocuments(root, root, platform, folder, revision, edits, register, false)
 }
-func prepareDocuments(root, registryRoot, platform, folder, revision string, edits []Edit, register DocumentEdit) (PreparedDocuments, error) {
+
+// PreviewCardDocuments projects a tab switch without reading other cards.
+// Its result is a draft. Saves and explicit validation check the full platform.
+func PreviewCardDocuments(root, platform, folder, revision string, edits []Edit, register DocumentEdit) (PreparedDocuments, error) {
+	return prepareDocuments(root, root, platform, folder, revision, edits, register, true)
+}
+
+func prepareDocuments(root, registryRoot, platform, folder, revision string, edits []Edit, register DocumentEdit, cardOnly bool) (PreparedDocuments, error) {
 	result := PreparedDocuments{}
 	path, err := GamePath(root, platform, folder)
 	if err != nil {
@@ -98,7 +105,18 @@ func prepareDocuments(root, registryRoot, platform, folder, revision string, edi
 	if err != nil {
 		return result, err
 	}
-	if err = checkRawReferences(root, registryRoot, platform, folder, edits, game, fingerprints); err != nil {
+	if cardOnly && schema == 2 {
+		// InspectRegister below validates the native document pair together.
+		// A raw draft must not be able to switch to the legacy reader.
+		if version, e := catalogschema.Version(game); e != nil {
+			return result, e
+		} else if version != schema {
+			return result, fmt.Errorf("schema_version cannot change in the editor")
+		}
+		if _, err = ValidateRaw(string(game)); err != nil {
+			return result, err
+		}
+	} else if err = checkRawReferences(root, registryRoot, platform, folder, edits, game, fingerprints); err != nil {
 		return result, err
 	}
 	result.Card, err = Inspect(game)
@@ -129,7 +147,7 @@ func SaveStaged(stageRoot, registryRoot, platform, folder, revision string, edit
 		card, err := saveEdits(stageRoot, registryRoot, platform, folder, revision, edits)
 		return card, nil, err
 	}
-	docs, err := prepareDocuments(stageRoot, registryRoot, platform, folder, revision, edits, *register)
+	docs, err := prepareDocuments(stageRoot, registryRoot, platform, folder, revision, edits, *register, false)
 	if err != nil {
 		return Card{}, nil, err
 	}

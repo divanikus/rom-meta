@@ -301,7 +301,13 @@ another. Removal changes only the selected record and takes effect on **Done**;
 service details and structured values out of the common form until needed.
 You can add or remove source fields without replacing the whole record.
 
-Switching records retains their drafts. **Done** validates and saves all edited
+Switching tabs keeps your drafts in the browser. The editor loads releases and
+fingerprints on first use. Unchanged drafts need no further request when you
+switch tabs. After an edit, switching tabs checks the current card and its
+fingerprints. Use **Validate YAML** to check links across the platform before
+saving. **Saving…** appears only for a write operation.
+
+**Done** validates and saves all edited
 records together, then closes the editor. **Discard** cancels all card edits and
 closes it. Invalid or stale saves keep the editor and drafts open. Navigating
 away with unsaved changes asks before discarding them. Drafts are not saved
@@ -638,6 +644,9 @@ card/fold edits preserve ROM files.
 `GET|POST /api/catalog/edit`, `POST /api/catalog/edit-preview`,
 `GET|POST /api/catalog/curation` (named-source registry), and
 `POST /api/catalog/fold-plan`, `fold-preview`, `fold-apply`, `fold-discard`.
-See the running server's `/docs` and `/openapi.json` for request fields.
+With the register included, `POST /api/catalog/edit-preview?scope=card`
+checks a v2 draft locally. The default preview, history estimate and save
+still run full validation. See the running server's `/docs` and `/openapi.json`
+for request fields.
 Write actions require JSON, explicit editable mode and same-origin browser requests.
 The existing `/v1` consumer/export contracts remain read-only.

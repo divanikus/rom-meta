@@ -13,6 +13,55 @@ import (
 	"rommeta/internal/catalogfstest"
 )
 
+func TestTabPreviewChecksOnlyTheCurrentPair(t *testing.T) {
+	for _, packed := range []bool{false, true} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "platforms", "Console")
+		writeTestFile(t, filepath.Join(dir, "One", "game.yaml"), "schema_version: 2\ntitle: Orbit\neditions: {base: {releases: {retail: {}}}}\n")
+		writeTestFile(t, filepath.Join(dir, "One", "fingerprints.yaml"), "schema_version: 2\nitems: [{edition: base, release: retail, file: {name: Orbit.bin}}]\n")
+		// An unrelated unreadable document reveals any platform-wide scan.
+		writeTestFile(t, filepath.Join(dir, "Other", "game.yaml"), "schema_version: 2\ntitle: [\n")
+		if packed {
+			catalogfstest.Pack(t, dir)
+		}
+		h, err := HandlerWithEditing(root, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := historyEditorCard(t, h)
+		req := editRequest{Platform: "Console", Game: "One", Revision: before.Revision,
+			Target: catalogedit.Target{Kind: "library", Match: -1}, Fields: catalogedit.Patch{"title": "Draft"},
+			Register: &catalogedit.DocumentEdit{Revision: before.Register.Revision}}
+		const tab = "/api/catalog/edit-preview?scope=card"
+		if w, _ := catalogCall(t, h, tab, req); w.Code != 200 || !strings.Contains(w.Body.String(), "Draft") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		for _, path := range []string{"/api/catalog/edit-preview", "/api/catalog/edit?scope=card"} {
+			if w, _ := catalogCall(t, h, path, req); w.Code < 400 {
+				t.Fatal("skipped full checks", path)
+			}
+		}
+		req.History = true
+		if w, _ := catalogCall(t, h, tab, req); w.Code < 400 {
+			t.Fatal("skipped history checks")
+		}
+		req.History = false
+		req.Register.Revision = "stale"
+		if w, _ := catalogCall(t, h, tab, req); w.Code < 400 {
+			t.Fatal("accepted stale register")
+		}
+		req.Register.Revision = before.Register.Revision
+		broken := "schema_version: 2\nitems: [{edition: base, release: missing, file: {name: Orbit.bin}}]\n"
+		req.Register.YAML = &broken
+		if w, _ := catalogCall(t, h, tab, req); w.Code < 400 {
+			t.Fatal("accepted dangling local owner")
+		}
+		if after := historyEditorCard(t, h); after.YAML != before.YAML || after.Register.YAML != before.Register.YAML {
+			t.Fatal("tab switch or rejected save wrote data")
+		}
+	}
+}
+
 func TestNativeEditorBrowser(t *testing.T) {
 	for _, packed := range []bool{false, true} {
 		root := t.TempDir()

@@ -34,6 +34,10 @@ must stay running; restarting it clears this operation history.
 
 ## Browse and edit
 
+**Show more** adds the next 100 matching games to the list. You can search
+by folder while titles and metadata are loading. Visible games take priority
+in the next batch. The list sorts by title once all details are available.
+
 Select a game to see its cover, source descriptions, alternate titles and releases.
 The tabs separate Overview, Releases & fingerprints and Raw.
 

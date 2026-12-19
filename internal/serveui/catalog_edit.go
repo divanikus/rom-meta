@@ -319,7 +319,11 @@ func (s *server) catalogEditPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	edits := request.patches()
 	if request.Register != nil {
-		documents, e := catalogedit.PrepareDocuments(s.root, request.Platform, request.Game, request.Revision, edits, *request.Register)
+		prepare := catalogedit.PrepareDocuments
+		if r.URL.Query().Get("scope") == "card" {
+			prepare = catalogedit.PreviewCardDocuments
+		}
+		documents, e := prepare(s.root, request.Platform, request.Game, request.Revision, edits, *request.Register)
 		if e != nil {
 			writeError(w, 400, e)
 			return

@@ -274,7 +274,7 @@ test('failed saves retain all drafts and block navigation only during the reques
  const pending=b.run('catalogFinishInline()');assert.equal(b.run('catalogLeaveInline()'),false);
  resolve({ok:false,json:async()=>({error:'Card changed; reload before saving'})});await pending;
  assert.equal(b.run('catalogTargetValues().developer'),'New');assert.equal(b.run('catalogInline.dirty'),true);assert.match(b.run('catalogInline.error'),/Card changed/);
- assert.equal(b.run('catalogInline.saving'),false);
+ assert.equal(b.run('catalogInline.busy'),false);
 });
 test('language changes preserve other languages and reverting a value clears its draft',()=>{
  const b=browser(async()=>json({}));b.run('catalogInline.card={fields:{descriptions:{en:"Saved English",ru:"Saved Russian"}}};catalogEditorDescription("en","New English")');
@@ -364,7 +364,7 @@ test('an untouched new release record remains the visible edit destination',()=>
  const b=browser(async()=>json({}));b.run('catalogInline.card={fields:{},registry:{sources:[{id:"manual.one",name:"Personal"}]},releases:["USA","Japan"],records:[{target:{kind:"source",source:"manual.one",match:0},fields:{developer:"Whole game"}}]};catalogInline.target={kind:"manual",source:"manual.one",match:-1,scope:"Japan"}');
  assert.equal(b.run('catalogEditorTargets().filter(r=>catalogTargetKey(r.target)===catalogTargetKey(catalogInline.target)).length'),1);
  assert.equal(b.run('catalogScopeExists("")'),true);assert.equal(b.run('catalogScopeExists("Japan")'),false);
- b.run('catalogInline.saving=true;catalogEditorChange("developer","Late draft")');assert.equal(b.run('catalogInline.edits.size'),0);
+ b.run('catalogInline.activity="Saving…";catalogEditorChange("developer","Late draft")');assert.equal(b.run('catalogInline.edits.size'),0);
 });
 
 test('source navigation shows names once and keeps each record draft',()=>{
@@ -384,13 +384,61 @@ test('form to raw to form saves against original revision with all drafts',async
  assert.equal(requests[1].body.revision,'original');assert.equal(requests[1].body.edits[0].target.kind,'raw');assert.equal(requests[1].body.edits[1].fields.developer,'Studio');
  assert.equal(b.run('catalogInline.dirty'),false);assert.equal(b.run('catalogInline.raw'),null);
 });
+test('editing tabs load once and project each changed draft once without saving',async()=>{
+ for(const dirtyFirst of [true,false]){
+  const calls=[];
+  const register={revision:"fp",schema_version:2,yaml:"items: []",releases:[],fingerprints:[],default_releases:{base:""}};
+  const card={revision:"old",schema_version:2,fields:{title:"Orbit"},records:[],registry:{sources:[]},register};
+  const b=browser(async(path,options)=>{
+   calls.push([path,b.run('catalogInline.activity')]);
+   if(options)assert.equal(JSON.parse(options.body).history,undefined);
+   return json({...card,yaml:"title: Draft"});
+  });
+  b.run('catalogUI.enabled=true; state.detailTab="preview";fetchJSON=async path=>(await fetch(path)).json();Object.assign(catalogInline,{mode:true,history:true,platform:"Console",folder:"One",baseRevision:"old",card:'+JSON.stringify(card)+'})');
+  const tab=async name=>{
+   assert.equal(await b.run('catalogSwitchDetailTab("'+name+'")'),true);
+   b.run('state.detailTab="'+name+'"');
+  };
+  if(dirtyFirst)b.run('catalogEditorChange("title","Draft")');
+  for(const name of ["raw","files","preview","raw","preview"])await tab(name);
+  assert.equal(calls.length,dirtyFirst?2:1);
+  assert.match(calls[0][0],/register=1/);
+  assert.equal(calls[0][1],'Loading…');
+  if(dirtyFirst)assert.deepEqual(calls[1],['/api/catalog/edit-preview?scope=card','Validating…']);
+  assert.equal(b.run('catalogInline.dirty'),dirtyFirst);
+  b.run('catalogEditorChange("developer","Studio")');
+  await tab("files");await tab("preview");
+  assert.equal(calls.length,dirtyFirst?3:2);
+  assert.equal(calls.at(-1)[0],'/api/catalog/edit-preview?scope=card');
+  await b.run('catalogMaterializeDraft()');
+  assert.equal(calls.at(-1)[0],'/api/catalog/edit-preview');
+  assert.equal(b.run('catalogInline.baseRevision'),"old");
+  assert.equal(b.run('catalogRegister.revision'),"fp");
+  assert.equal(b.run('catalogInline.dirty'),true);
+  b.run('catalogDiscardInline()');
+  assert.equal(b.run('catalogInline.mode'),false);
+ }
+});
+test('a legacy Raw draft is paired with the register when Files first opens',async()=>{
+ const calls=[];
+ const b=browser(async(path,options)=>{
+  const body=JSON.parse(options.body);calls.push(body);
+  return json({revision:"draft",yaml:"title: Draft",fields:{title:"Draft"},records:[],registry:{sources:[]},register:{revision:"fp",releases:[{name:"New",fields:{}}],fingerprints:[]}});
+ });
+ b.run('catalogUI.enabled=true;state.detailTab="preview";Object.assign(catalogInline,{mode:true,platform:"Console",folder:"One",dirty:true,materialized:true,raw:"title: Draft",baseRevision:"old",card:{schema_version:1,fields:{},registry:{sources:[]}}});fetchJSON=async()=>({revision:"old",register:{revision:"fp",releases:[{name:"Old",fields:{}}],fingerprints:[]}})');
+ assert.equal(await b.run('catalogSwitchDetailTab("files")'),true);
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].register.revision,"fp");
+ assert.equal(b.run('catalogRegister.releases[0].name'),"New");
+});
+
 test('invalid raw keeps the draft and stays on Raw until corrected',async()=>{
  const b=browser(async()=>({ok:false,json:async()=>({error:'line 3: duplicate title'})}));
  b.run('catalogUI.enabled=true;state.detailTab="raw";Object.assign(catalogInline,{mode:true,platform:"Console",folder:"One",dirty:true,raw:"broken YAML",baseRevision:"original",card:{revision:"original",fields:{},registry:{sources:[]}}})');
  assert.equal(await b.run('catalogSwitchDetailTab("preview")'),false);
  assert.equal(b.run('catalogInline.raw'),'broken YAML');assert.equal(b.run('catalogInline.baseRevision'),'original');
  assert.match(b.run('catalogInline.error'),/line 3: duplicate title/);
- assert.equal(b.run('catalogInline.saving'),false);assert.equal(b.run('catalogInline.dirty'),true);
+ assert.equal(b.run('catalogInline.busy'),false);assert.equal(b.run('catalogInline.dirty'),true);
 });
 
 test('Raw materialization selects the newly created manual record for further form edits',async()=>{
@@ -460,7 +508,7 @@ test('removing a translation stays scoped to its source and supports removing th
 test('removing an empty added translation creates no edit, and cannot change an in-flight save',()=>{
  const b=browser(async()=>json({}));b.run('catalogInline.card={fields:{}};catalogInline.extra.add("en");catalogRemoveDescription("en")');
  assert.equal(b.run('catalogInline.dirty'),false);assert.equal(b.run('catalogInline.extra.size'),0);
- b.run('catalogInline.card.fields.descriptions={en:"Saved"};catalogInline.saving=true;catalogRemoveDescription("en")');
+ b.run('catalogInline.card.fields.descriptions={en:"Saved"};catalogInline.activity="Saving…";catalogRemoveDescription("en")');
  assert.equal(b.run('catalogTargetValues().descriptions.en'),'Saved');assert.equal(b.run('catalogInline.dirty'),false);
 });
 test('Compare includes the open card once and respects platform and unsaved-edit boundaries',async()=>{

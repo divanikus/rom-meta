@@ -62,6 +62,60 @@ test('first card renders before summaries finish; list rows are bounded and sele
   await loading;
 });
 
+test('Show more appends only the next matching rows and keeps scroll and selection', () => {
+  const b = browser(async () => { throw Error('paging should use the existing list'); });
+  const list = b.element('game-list');
+  b.run('state.games=Array.from({length:405}, (_,i)=>({folder:(i%2?"Other ":"Match ")+i})); state.selectedFolder="Match 204"');
+  b.element('game-search').value = 'match ';
+  b.run('filterGames()');
+  const first = list.innerHTML;
+  list.scrollTop = 500;
+  function showMore() {
+    const button = {hasAttribute: name => name === 'data-more-games'};
+    list.listeners.click({target:{closest:()=>button}});
+    return button.outerHTML;
+  }
+  const next = showMore();
+  assert.equal(list.innerHTML, first);
+  assert.equal(list.scrollTop, 500);
+  assert.equal((next.match(/data-game=/g)||[]).length,100);
+  assert.match(next,/game-item active" type="button" data-game="Match 204"/);
+  assert.doesNotMatch(next,/Other|data-game="Match 0"/);
+  assert.match(next,/3 remaining/);
+  const last = showMore();
+  assert.equal((last.match(/data-game=/g)||[]).length,3);
+  assert.doesNotMatch(last,/data-more-games/);
+  assert.equal(b.run('state.visibleGames.length'),203);
+  b.element('game-search').value='Other';
+  b.run('filterGames()');
+  assert.equal(b.run('state.visibleGames.length'),100);
+  assert.doesNotMatch(list.innerHTML,/data-game="Match/);
+});
+
+test('summaries prioritize filtered games and update only affected rows', async () => {
+  const batches = [];
+  const b = browser(async path => {
+    const folders = new URLSearchParams(path.split('?')[1]).getAll('game');
+    batches.push(folders);
+    return json({games:folders.map(folder=>({folder,summary_loaded:true,release_count:7}))});
+  });
+  const list = b.element('game-list');
+  b.element('game-search').value='Card 099';
+  b.run('state.games=Array.from({length:100},(_,i)=>({folder:"Card "+String(i).padStart(3,"0")}));filterGames()');
+  const row = {dataset:{game:'Card 099'}};
+  list.children = [row];
+  await b.run('loadGameSummaries("Test",0,new AbortController().signal)');
+  assert.equal(batches[0][0],'Card 099');
+  assert.equal(batches.flat().length,100);
+  assert.equal(new Set(batches.flat()).size,100);
+  assert.ok(batches.every(batch=>batch.length<=32));
+  assert.match(row.outerHTML,/7 releases/);
+  b.element('game-search').value='';
+  b.element('missing-only').checked=true;
+  b.run('filterGames();state.games[0].missing_metadata=true;refreshGameRows([state.games[0]])');
+  assert.match(list.innerHTML,/data-game="Card 000"/);
+});
+
 test('switching platform cancels old work and stale results cannot replace the new list', async () => {
   let oldSignal, oldResult;
   const b = browser(async (path,{signal}) => {

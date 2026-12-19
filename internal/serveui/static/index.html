@@ -1061,7 +1061,9 @@
       previewRevision: 0,
       previewController: null,
       previewLoading: false,
+      filteredGames: [],
       visibleGames: [],
+      visibleIndex: new Map(),
       detailPreviewController: null,
       detailPreview: null,
       detailPreviewError: "",
@@ -1274,7 +1276,7 @@
             const result = (response.games || []).find((item) => item.folder === game.folder);
             game.preview = result?.preview; game.previewError = result?.error || (!result?.preview ? "Preview unavailable" : ""); game.previewRevision = revision;
           }
-          renderGames();
+          refreshGameRows(pending);
         }
       } catch (error) {
         if (error.name !== "AbortError" && revision === state.previewRevision) {
@@ -1391,7 +1393,7 @@
       if (!button) return;
       if (button.hasAttribute("data-more-games")) {
         state.listLimit += 100;
-        renderGames();
+        renderGamePage(button);
       } else {
         selectGame(button.dataset.game);
       }
@@ -1525,14 +1527,27 @@
     async function loadGameSummaries(platform, requestID, signal) {
       const games = state.games;
       const byFolder = new Map(games.map((game) => [game.folder, game]));
-      const folders = games.map((game) => game.folder);
+      const pending = new Set(games);
       try {
-        for (let offset = 0; offset < folders.length; offset += 32) {
+        while (pending.size) {
           if (signal.aborted) return;
+          // Prioritize rows revealed by a search or Show more, then keep
+          // scanning in the background for title search and missing metadata.
+          const batch = [];
+          for (const game of state.visibleGames) {
+            if (pending.delete(game)) batch.push(game);
+            if (batch.length === 32) break;
+          }
+          for (const game of pending) {
+            if (batch.length === 32) break;
+            pending.delete(game);
+            batch.push(game);
+          }
           const params = new URLSearchParams({platform});
-          folders.slice(offset, offset + 32).forEach((folder) => params.append("game", folder));
+          batch.forEach((game) => params.append("game", game.folder));
           const response = await fetchJSON("/api/games?" + params, signal);
           if (requestID !== state.platformRequestID || signal.aborted) return;
+          const sourceCount = state.observedSources.size;
           for (const summary of response.games || []) {
             for (const source of [...(summary.sources || []), ...(summary.source_stats || []).map((stat) => stat.source)]) {
               if (source) state.observedSources.add(source);
@@ -1540,15 +1555,14 @@
             const game = byFolder.get(summary.folder);
             if (game) Object.assign(game, summary);
           }
-          renderSourceControls();
-          const read = Math.min(offset + 32, folders.length);
-          $("game-progress").textContent = "Reading list details: " + formatNumber(read) + "/" + formatNumber(folders.length);
-          renderGames();
+          if (sourceCount !== state.observedSources.size) renderSourceControls();
+          $("game-progress").textContent = "Reading list details: " + formatNumber(games.length - pending.size) + "/" + formatNumber(games.length);
+          refreshGameRows(batch);
         }
         const failures = games.filter((game) => game.summary_error).length;
         $("game-progress").textContent = failures ? formatNumber(failures) + " games could not be read" : "";
         games.sort((a, b) => (a.title || a.folder).toLowerCase().localeCompare((b.title || b.folder).toLowerCase()) || a.folder.localeCompare(b.folder));
-        renderGames();
+        if (gameFilter() || state.visibleGames.some((game, i) => game !== games[i])) renderGames();
       } catch (error) {
         if (error.name !== "AbortError" && requestID === state.platformRequestID) {
           $("game-progress").textContent = "List details: " + error.message;
@@ -1565,12 +1579,13 @@
       state.gameController = controller;
       const platform = state.platform;
       const requestID = ++state.gameRequestID;
+      const previous = state.selectedFolder;
       state.selectedFolder = folder;
       state.sourceIndex = 0;
-      // Selecting a card must not rebuild thousands of list rows or reset scroll.
-      $("game-list").querySelectorAll("[data-game]").forEach((button) => {
-        button.classList.toggle("active", button.dataset.game === folder);
-      });
+      for (const name of [previous, folder]) {
+        const index = state.visibleIndex.get(name);
+        if (index !== undefined) $("game-list").children?.[index]?.classList.toggle("active", name === folder);
+      }
       state.game = null;
       $("detail-title").textContent = folder;
       $("detail-chips").innerHTML = "";
@@ -1698,29 +1713,56 @@
       if(typeof librarySyncPlatformSelection==="function")librarySyncPlatformSelection();
     }
 
-    function renderGames() {
+    function gameFilter() {
       const query = $("game-search").value.trim().toLowerCase();
       const missingOnly = $("missing-only").checked;
-      const filtered = state.games.filter((game) => {
-        const title = (game.title || game.folder || "").toLowerCase();
-        const folder = (game.folder || "").toLowerCase();
-        const projected = state.exportMode && game.previewRevision === state.previewRevision ? (game.preview?.fields?.title?.value || "").toLowerCase() : "";
-        if (query && !title.includes(query) && !folder.includes(query) && !projected.includes(query)) {
-          return false;
-        }
-        if (missingOnly && (!game.summary_loaded || !game.missing_metadata)) {
-          return false;
-        }
-        return true;
-      });
+      if (!query && !missingOnly) return null;
+      return (game) => {
+        if (missingOnly && (!game.summary_loaded || !game.missing_metadata)) return false;
+        if (!query) return true;
+        const projected = state.exportMode && game.previewRevision === state.previewRevision ? game.preview?.fields?.title?.value : "";
+        return [game.title, game.folder, projected].some(value => value && value.toLowerCase().includes(query));
+      };
+    }
+
+    function refreshGameRows(changed) {
+      // Titles and metadata can change filter membership.
+      const matches = gameFilter();
+      if (matches && changed.some(game => matches(game) !== state.filteredGames.includes(game))) return renderGames();
+      const list = $("game-list");
+      for (const game of changed) {
+        const i = state.visibleIndex.get(game.folder);
+        if (i === undefined) continue;
+        const row = list.children?.[i];
+        if (!row || row.dataset.game !== game.folder) return renderGames();
+        row.outerHTML = renderGameListItem(game);
+      }
+    }
+
+    function renderGames() {
+      const matches = gameFilter();
+      const filtered = matches ? state.games.filter(matches) : state.games;
       $("game-count").textContent = formatNumber(filtered.length) + "/" + formatNumber(state.games.length);
-      const visible = filtered.slice(0, state.listLimit);
-      state.visibleGames = visible;
-      const more = filtered.length > visible.length
-        ? '<button class="game-item" type="button" data-more-games>Show more (' + formatNumber(filtered.length - visible.length) + ' remaining)</button>' : '';
+      state.filteredGames = filtered;
+      state.visibleGames = [];
+      state.visibleIndex.clear();
+      renderGamePage();
+    }
+
+    function renderGamePage(button) {
+      const page = state.filteredGames.slice(state.visibleGames.length, state.listLimit);
+      for (const game of page) {
+        state.visibleIndex.set(game.folder, state.visibleGames.length);
+        state.visibleGames.push(game);
+      }
+      const remaining = state.filteredGames.length - state.visibleGames.length;
+      const more = remaining > 0
+        ? '<button class="game-item" type="button" data-more-games>Show more (' + formatNumber(remaining) + ' remaining)</button>' : '';
       const emptyMessage = !state.platform ? "Select a platform to browse games."
         : state.games.length === 0 ? "No games in this platform." : "No games match the filter.";
-      $("game-list").innerHTML = visible.map(renderGameListItem).join("") + more || '<div class="empty">' + emptyMessage + '</div>';
+      const html = page.map(renderGameListItem).join("") + more;
+      if (button) button.outerHTML = html;
+      else $("game-list").innerHTML = html || '<div class="empty">' + emptyMessage + '</div>';
       if (state.exportMode) loadVisiblePreviews();
     }
 

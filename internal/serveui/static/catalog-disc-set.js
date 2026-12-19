@@ -67,7 +67,7 @@ function registerDiscReference(slot,index,alternative) {
 }
 
 function registerDiscDisabled(disabled=false) {
- return disabled||catalogInline.saving?' disabled':'';
+ return disabled||catalogInline.busy?' disabled':'';
 }
 
 function registerDiscButton(action,slot,label,disabled=false,alternative) {
@@ -107,7 +107,7 @@ function registerDiscNumberSlots(set,start,bootSlot) {
 
 function registerDiscAction(index,action,slotIndex=-1,alternativeIndex) {
  const release=catalogRegister.releases[index];
- if (catalogInline.saving||!release||release.deleted) return;
+ if (catalogInline.busy||!release||release.deleted) return;
  const set=release.fields.disc_set;
  let focus='[data-register-disc-action="add"]';
  if (action==="create") {
@@ -160,7 +160,7 @@ function registerDiscRerender(index,selector) {
 
 function registerDiscChange(index,slotIndex,field,value,alternativeIndex) {
  const release=catalogRegister.releases[index], set=release?.fields.disc_set;
- if (catalogInline.saving||!set||release.deleted) return;
+ if (catalogInline.busy||!set||release.deleted) return;
  const slot=set.discs[slotIndex];
  let focus="";
  if (field==="start") {
